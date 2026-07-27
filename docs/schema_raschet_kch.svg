@@ -1,0 +1,65 @@
+<svg viewBox="0 0 880 760" xmlns="http://www.w3.org/2000/svg" font-family="Verdana, Geneva, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">Схема расчёта КЧ</title>
+  <desc id="d">Поток расчёта численности: магазин и драйверы базового периода, масштабирование на прогноз, нормативы времени, вычитание управленческого ресурса и добавление сервисов, перевод в FTE с нижними порогами, итоговая таблица магазин на месяц.</desc>
+  <defs>
+    <marker id="ar" markerWidth="10" markerHeight="10" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#B0000E"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="880" height="760" fill="#FBF7F0"/>
+  <rect x="0" y="0" width="880" height="6" fill="#E5051F"/>
+  <text x="40" y="44" font-size="22" font-weight="bold" fill="#E5051F">Расчёт КЧ — поток от магазина к плановому FTE</text>
+  <text x="40" y="66" font-size="13" fill="#8C7A5B">магазин → драйверы → прогноз → нормативы → −управленческий +сервисы → FTE → пороги</text>
+
+  <!-- 1. ВХОД -->
+  <rect x="60" y="90" width="760" height="82" rx="10" fill="#FFFFFF" stroke="#ECE3D3"/>
+  <rect x="60" y="90" width="6" height="82" rx="3" fill="#8C7A5B"/>
+  <text x="84" y="116" font-size="15" font-weight="bold" fill="#2A2622">1 · Вход: магазин и драйверы базового периода</text>
+  <text x="84" y="138" font-size="12.5" fill="#8C7A5B">операционные показатели «как работал магазин»</text>
+  <g font-size="11.5" fill="#2A2622">
+    <rect x="84" y="146" width="84" height="20" rx="10" fill="#FBF1DE"/><text x="92" y="160">РТО</text>
+    <rect x="176" y="146" width="84" height="20" rx="10" fill="#FBF1DE"/><text x="184" y="160">чеки</text>
+    <rect x="268" y="146" width="96" height="20" rx="10" fill="#FBF1DE"/><text x="276" y="160">SKU / остатки</text>
+    <rect x="372" y="146" width="96" height="20" rx="10" fill="#FBF1DE"/><text x="380" y="160">приходы</text>
+    <rect x="476" y="146" width="120" height="20" rx="10" fill="#FBF1DE"/><text x="484" y="160">оборудование</text>
+    <rect x="604" y="146" width="84" height="20" rx="10" fill="#FBF1DE"/><text x="612" y="160">e-com</text>
+  </g>
+  <line x1="440" y1="172" x2="440" y2="196" stroke="#B0000E" stroke-width="2" marker-end="url(#ar)"/>
+
+  <!-- 2. ПРОГНОЗ (выделен) -->
+  <rect x="60" y="198" width="760" height="86" rx="10" fill="#FBF1DE" stroke="#E5051F" stroke-width="1.5"/>
+  <rect x="60" y="198" width="6" height="86" rx="3" fill="#E5051F"/>
+  <text x="84" y="224" font-size="15" font-weight="bold" fill="#E5051F">2 · Прогноз периода (ключевой шаг)</text>
+  <text x="84" y="246" font-size="12.5" fill="#2A2622">историческая структура магазина масштабируется на прогноз будущего объёма:</text>
+  <text x="84" y="266" font-size="12" fill="#8C7A5B">SUM_frcst (РТО) · TNX_QNTY_frcst (чеки) · ECOM_TXN_CNT_frcst · sales_day_cnt_frcst</text>
+  <line x1="440" y1="284" x2="440" y2="308" stroke="#B0000E" stroke-width="2" marker-end="url(#ar)"/>
+
+  <!-- 3. ТРУД -->
+  <rect x="60" y="310" width="760" height="74" rx="10" fill="#FFFFFF" stroke="#ECE3D3"/>
+  <rect x="60" y="310" width="6" height="74" rx="3" fill="#8C7A5B"/>
+  <text x="84" y="336" font-size="15" font-weight="bold" fill="#2A2622">3 · Трудозатраты по действиям</text>
+  <text x="84" y="360" font-size="12.5" fill="#8C7A5B">норматив time_sec (карта процессов chrono_1) × драйвер = секунды труда</text>
+  <line x1="440" y1="384" x2="440" y2="408" stroke="#B0000E" stroke-width="2" marker-end="url(#ar)"/>
+
+  <!-- 4. КОРРЕКТИРОВКИ -->
+  <rect x="60" y="410" width="760" height="74" rx="10" fill="#FFFFFF" stroke="#ECE3D3"/>
+  <rect x="60" y="410" width="6" height="74" rx="3" fill="#8C7A5B"/>
+  <text x="84" y="436" font-size="15" font-weight="bold" fill="#2A2622">4 · Управленческий ресурс и сервисы</text>
+  <text x="84" y="460" font-size="12.5" fill="#8C7A5B">− управленческий (админ) ресурс  ·  + сервисы: выпечка, кофе, хотдоги, фритюр</text>
+  <line x1="440" y1="484" x2="440" y2="508" stroke="#B0000E" stroke-width="2" marker-end="url(#ar)"/>
+
+  <!-- 5. FTE -->
+  <rect x="60" y="510" width="760" height="74" rx="10" fill="#FFFFFF" stroke="#ECE3D3"/>
+  <rect x="60" y="510" width="6" height="74" rx="3" fill="#8C7A5B"/>
+  <text x="84" y="536" font-size="15" font-weight="bold" fill="#2A2622">5 · Перевод в FTE и нижние пороги</text>
+  <text x="84" y="560" font-size="12.5" fill="#8C7A5B">секунды ÷ 180 ч/мес = FTE  ·  страховочная шкала fte_shkala = max(sku_fte+rto_fte, 4/30·дни)</text>
+  <line x1="440" y1="584" x2="440" y2="608" stroke="#B0000E" stroke-width="2" marker-end="url(#ar)"/>
+
+  <!-- 6. РЕЗУЛЬТАТ -->
+  <rect x="60" y="610" width="760" height="92" rx="10" fill="#FFFFFF" stroke="#E5051F" stroke-width="1.5"/>
+  <rect x="60" y="610" width="6" height="92" rx="3" fill="#E5051F"/>
+  <text x="84" y="636" font-size="15" font-weight="bold" fill="#E5051F">6 · Результат: fte_itog</text>
+  <text x="84" y="659" font-size="12.5" fill="#2A2622">таблица «магазин × месяц» с плановым FTE (+ прогноз РТО, часы работы, сервисные FTE)</text>
+  <text x="84" y="681" font-size="12" fill="#8C7A5B">передача ресурсами ДРД в Good Time → планирование HR и операций</text>
+  <text x="40" y="730" font-size="11" fill="#8C7A5B">Магнит · ММ · КЧ — общая схема расчёта (для документации Confluence)</text>
+</svg>
