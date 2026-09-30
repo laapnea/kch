@@ -4,6 +4,9 @@
 # сигналы SIGTERM/SIGINT доходят до uvicorn напрямую).
 set -eu
 
+# База и её -wal/-shm: 0640 вместо 0644 (secret.key и так 0600).
+umask 027
+
 DATA_DIR="${TRACKER_DATA_DIR:-/data}"
 
 if ! mkdir -p "$DATA_DIR" 2>/dev/null || [ ! -w "$DATA_DIR" ]; then

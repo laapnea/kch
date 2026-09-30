@@ -56,7 +56,10 @@ _EVENT_SELECT = "SELECT seq, ts, actor, type, entity_id, version, cmd_id, payloa
 
 
 def dumps(obj: Any) -> str:
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    """Compact JSON. allow_nan=False: NaN/Infinity are not JSON — refusing them
+    here means such a value can never be committed (the write transaction
+    rolls back) and so can never poison bootstrap, the event log or SSE."""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 # ─── connections ─────────────────────────────────────────────────────────────
@@ -140,6 +143,8 @@ def init_db(path: str | Path, *, seed_dicts: bool = True) -> None:
             if get_meta(conn, "next_task_num") is None:
                 mx = conn.execute("SELECT COALESCE(MAX(num), 0) FROM tasks").fetchone()[0]
                 set_meta(conn, "next_task_num", str(int(mx) + 1))
+            if get_meta(conn, "last_import_seq") is None:
+                set_meta(conn, "last_import_seq", str(last_import_seq(conn)))
             if seed_dicts and conn.execute("SELECT COUNT(*) FROM dict_items").fetchone()[0] == 0:
                 for items in domain.default_dicts().values():
                     for item in items:
@@ -310,9 +315,25 @@ def events_before(conn: sqlite3.Connection, before: int | None, limit: int) -> l
     return [event_from_row(r) for r in rows]
 
 
+def last_import_seq(conn: sqlite3.Connection) -> int:
+    """seq of the latest import.done (0 if none). import.replace recreates every
+    task at version 1, so older events of an id belong to a previous incarnation."""
+    v = get_meta(conn, "last_import_seq")
+    if v is not None:
+        return int(v)
+    return int(conn.execute(
+        "SELECT COALESCE(MAX(seq), 0) FROM events WHERE type='import.done'").fetchone()[0])
+
+
 def task_history(conn: sqlite3.Connection, task_id: str, limit: int = 500) -> list[dict]:
+    """task.* events of the CURRENT incarnation of a task, newest first.
+
+    Dict events (entity ids 'kind:value') are never part of a task's history,
+    and neither are events from before the last import.replace (an imported
+    id may have named an unrelated task before)."""
     return [event_from_row(r) for r in conn.execute(
-        _EVENT_SELECT + " WHERE entity_id=? ORDER BY seq DESC LIMIT ?", (task_id, limit))]
+        _EVENT_SELECT + " WHERE entity_id=? AND type LIKE 'task.%' AND seq > ? ORDER BY seq DESC LIMIT ?",
+        (task_id, last_import_seq(conn), limit))]
 
 
 # ─── snapshot / maintenance ──────────────────────────────────────────────────

@@ -72,7 +72,8 @@ def mini_workbook(rows: list[dict], *, config: bool = False, backlog_title: str 
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = backlog_title
-    headers = list(BACKLOG_HEADERS) + ["Перейти"]
+    headers = list(BACKLOG_HEADERS)
+    assert headers[-1] == "Перейти"
     for j, h in enumerate(headers, start=1):
         ws.cell(row=1, column=j, value=h)
     col = {}
@@ -166,12 +167,12 @@ def test_ids_verbatim_ranks_in_row_order(res: ImportResult) -> None:
 
 def test_duplicate_id_renumbered(res: ImportResult) -> None:
     t = by_id(res)
-    assert t["T-49"]["title"] == "Поддержка отчёта по сменам в Excel"      # first occurrence keeps the id
-    assert t["T-61"]["title"] == "Анализ различий хронометража по лигам"  # max(num)+1
+    assert t["T-49"]["title"] == "Обновить шаблон презентации отдела"      # first occurrence keeps the id
+    assert t["T-61"]["title"] == "Сравнить два шаблона письма заказчику"  # max(num)+1
     assert t["T-61"]["num"] == 61 and t["T-61"]["rank"] == 14.0             # keeps its row position
     w = warn_with(res, "дубликат ID T-49", "строка 15", "строке 6", "T-61")
     assert len(w) == 1
-    assert "Поддержка отчёта по сменам в Excel" in w[0] and "Анализ различий хронометража по лигам" in w[0]
+    assert "Обновить шаблон презентации отдела" in w[0] and "Сравнить два шаблона письма заказчику" in w[0]
 
 
 def test_row_without_id_gets_next_id(res: ImportResult) -> None:
@@ -201,7 +202,7 @@ def test_text_normalization(res: ImportResult) -> None:
     t = by_id(res)
     assert t["T-04"]["jira"] == "https://jira.example.test/browse/KCH-101"      # trailing spaces removed
     assert t["T-06"]["jira"] == "https://jira.example.test/browse/KCH-150"
-    assert t["T-52"]["title"] == "Пересчёт эффектов с учётом новой кассы"       # outer whitespace/newline
+    assert t["T-52"]["title"] == "Оформить памятку по ведению трекера"       # outer whitespace/newline
     assert t["T-04"]["depends_on"] == "T-02, выгрузка витрины"
     assert t["T-04"]["progress"] == "Собран каркас расчёта"
     assert t["T-01"]["jira"] is None and t["T-10"]["stream"] is None
@@ -519,9 +520,197 @@ def test_long_texts_truncated_to_limits() -> None:
 def test_empty_run_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [{"ID": "T-1", "Задача": "до пропуска"}] + [{}] * 400 + [{"ID": "T-2", "Задача": "после 400 пустых"}]
     data = mini_workbook(rows)
-    assert [t["id"] for t in parse_workbook(data).tasks] == ["T-1", "T-2"]
+    r = parse_workbook(data)
+    assert [t["id"] for t in r.tasks] == ["T-1", "T-2"] and not warn_with(r, "пустых строк")
+    # past the limit the rest of the sheet is peeked at in the raw XML, and rows found there are read too
     monkeypatch.setattr(xlsx_io, "EMPTY_RUN_LIMIT", 100)
-    assert [t["id"] for t in parse_workbook(data).tasks] == ["T-1"]
+    r = parse_workbook(data)
+    assert [t["id"] for t in r.tasks] == ["T-1", "T-2"]
+    assert warn_with(r, "«Бэклог»: строка 403", "пустых строк", "прочитаны")
+
+
+def test_rows_after_a_huge_gap_are_not_dropped() -> None:
+    """Regression: a task typed ~2100 rows below the table used to vanish without a word."""
+    def far_rows(wb):
+        ws = wb["Бэклог"]
+        ws["A2104"], ws["C2104"], ws["G2104"] = "T-2", "далеко внизу", "Аида"
+        ws["O2200"] = "комментарий без задачи"
+        for r in range(2300, 2400):      # formatted leftovers the peek must treat as blank
+            ws[f"P{r}"] = False
+            ws[f"M{r}"] = "   "
+        ws["L3000"] = "через 3 дн."        # computed «Когда» column is not part of the table
+    r = parse_workbook(mini_workbook([{"ID": "T-1", "Задача": "первая"}], extra=far_rows))
+    assert [(t["id"], t["title"], t["owner"]) for t in r.tasks] == [("T-1", "первая", None),
+                                                                    ("T-2", "далеко внизу", "Аида")]
+    assert warn_with(r, "«Бэклог»: строки 2104–2200", "пустых строк")
+    assert warn_with(r, "строка 2200", "нет названия задачи")
+
+
+def test_peek_ignores_blank_leftovers_below_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    def leftovers(wb):
+        ws = wb["Бэклог"]
+        for r in range(300, 320):
+            ws[f"P{r}"] = False              # unchecked «Архив» checkboxes
+            ws[f"B{r}"] = " "                # whitespace-only (shared) strings
+            ws[f"L{r}"] = "вчера"            # computed column
+    monkeypatch.setattr(xlsx_io, "EMPTY_RUN_LIMIT", 50)
+    r = parse_workbook(mini_workbook([{"ID": "T-1", "Задача": "одна"}], extra=leftovers))
+    assert [t["id"] for t in r.tasks] == ["T-1"]
+    assert not warn_with(r, "пустых строк") and r.summary["blank_rows_ignored"] == 0
+
+
+@pytest.mark.parametrize("attrs, inner, blank", [
+    (b' s="3" t="s"', b"<v>0</v>", True),            # shared string "  " (Google's spilled "")
+    (b' t="s"', b"<v>1</v>", False),                 # shared string "x"
+    (b' t="s"', b"<v>99</v>", False),                # unknown index → conservatively "maybe a value"
+    (b' t="b"', b"<v>0</v>", True),                  # FALSE checkbox
+    (b' t="b"', b"<v>1</v>", False),
+    (b' t="str"', b'<f t="array" ref="L2:L9">X</f><v></v>', True),
+    (b"", b"<f>A1+1</f><v>2</v>", False),
+    (b"", b"<v>46240</v>", False),
+    (b"", b"", True),
+    (b' t="inlineStr"', b"<is><t> </t></is>", True),
+    (b' t="inlineStr"', "<is><r><t>т</t></r></is>".encode(), False),
+])
+def test_raw_cell_blank(attrs: bytes, inner: bytes, blank: bool) -> None:
+    assert xlsx_io._raw_cell_blank(attrs, inner, ["  ", "x"]) is blank
+
+
+def test_person_sheet_rows_after_a_huge_gap_reach_drift(monkeypatch: pytest.MonkeyPatch) -> None:
+    def person(wb):
+        ws = wb.create_sheet("Аида")
+        ws["B1"] = "Исполнитель: Аида"
+        for j, h in enumerate(PERSON_HEADERS, start=1):
+            ws.cell(row=2, column=j, value=h)
+        ws["A3"], ws["C3"], ws["F3"] = "T-1", "первая", "Backlog"
+        ws["A500"], ws["C500"], ws["F500"] = "T-2", "вторая", "Done"   # status differs from «Бэклог»
+    monkeypatch.setattr(xlsx_io, "EMPTY_RUN_LIMIT", 100)
+    r = parse_workbook(mini_workbook([{"ID": "T-1", "Задача": "первая", "Ответственный": "Аида", "Статус": "Backlog"},
+                                      {"ID": "T-2", "Задача": "вторая", "Ответственный": "Аида", "Статус": "Backlog"}],
+                                     extra=person))
+    assert [(d["task_id"], d["field"], d["backlog"], d["sheet"], d["row"]) for d in r.drift] == \
+        [("T-2", "status", "Backlog", "Done", 500)]
+    assert warn_with(r, "«Аида»: строка 500", "пустых строк")
+
+
+def test_chart_sheets_are_ignored() -> None:
+    """Regression: a chart sheet (no cells) crashed the import with AttributeError."""
+    from openpyxl.chart import BarChart, Reference
+
+    def charts(wb):
+        ws = wb["Бэклог"]
+        for name in ("Диаграмма", "Аида"):      # also one named like a person
+            ch = BarChart()
+            ch.add_data(Reference(ws, min_col=1, min_row=1, max_row=2))
+            wb.create_chartsheet(name).add_chart(ch)
+    r = parse_workbook(mini_workbook([{"ID": "T-1", "Задача": "x", "Ответственный": "Аида"}], extra=charts))
+    assert [t["id"] for t in r.tasks] == ["T-1"]
+    assert {"Диаграмма", "Аида"} <= set(r.summary["ignored_sheets"]) and r.summary["person_sheets"] == []
+
+
+def _rewrite_zip(data: bytes, member: str, fn) -> bytes:
+    import zipfile
+    zi = zipfile.ZipFile(io.BytesIO(data))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zo:
+        for it in zi.infolist():
+            payload = zi.read(it.filename)
+            zo.writestr(it, fn(payload) if it.filename == member else payload)
+    return out.getvalue()
+
+
+_A1 = b'<c r="A1" t="inlineStr"><is><t>ID</t></is></c>'
+
+
+@pytest.mark.parametrize("damage", [
+    lambda x: x[: len(x) // 2],                                              # truncated XML → ParseError
+    lambda x: x.replace(_A1, b'<c r="A1" t="s"><v>12345</v></c>'),           # shared string index → IndexError
+    lambda x: x.replace(_A1, b'<c r="A1" t="n"><v>abc</v></c>'),             # not a number → ValueError
+], ids=["truncated", "bad-shared-string", "bad-number"])
+def test_damaged_sheet_xml_raises_russian_import_error(damage) -> None:
+    """Regression: errors raised while streaming sheet XML escaped as ParseError/IndexError/…"""
+    data = mini_workbook([{"ID": "T-1", "Задача": "x"}])
+    bad = _rewrite_zip(data, "xl/worksheets/sheet1.xml", damage)
+    assert bad != data
+    with pytest.raises(XlsxImportError, match="повреждён"):
+        parse_workbook(bad)
+
+
+def _config_workbook(title_row: int | None, *, header_row: int | None = None) -> bytes:
+    def cfg(wb):
+        c = wb.create_sheet("⚙ Конфиг")
+        c["A1"] = "Справочники доски"
+        h = header_row or (title_row + 1)
+        if title_row is not None:
+            c.cell(row=title_row, column=1, value="Статусы")
+            c.cell(row=title_row, column=9, value="Стримы")
+        for start in (1, 9):
+            for j, name in enumerate(["Значение", "Цвет", "Порядок", "Активен", "Финальный", "Задач", "► список"]):
+                c.cell(row=h, column=start + j, value=name)
+        rows = [("Backlog", "#E8EAED", 1, True, False), ("Done", "#D9EAD3", 2, True, True)]
+        for i, row in enumerate(rows):
+            for j, v in enumerate(row):
+                c.cell(row=h + 1 + i, column=1 + j, value=v)
+        c.cell(row=h + 1, column=9, value="КЧ ММ")
+        c.cell(row=h + 1, column=10, value="#F4A9A8")
+    return mini_workbook([{"ID": "T-1", "Задача": "x", "Статус": "Done", "Стрим": "КЧ ММ"}], extra=cfg)
+
+
+@pytest.mark.parametrize("title_row", [3, 4, 6])
+def test_config_blocks_found_when_rows_are_inserted_above(title_row: int) -> None:
+    """Regression: one extra row above the blocks made «Значение» a dictionary value and lost all colors."""
+    r = parse_workbook(_config_workbook(title_row))
+    assert [(it["value"], it["color"], it["final"]) for it in r.dicts["status"]] == \
+        [("Backlog", "#E8EAED", False), ("Done", "#D9EAD3", True)]
+    assert [(it["value"], it["color"]) for it in r.dicts["stream"]] == [("КЧ ММ", "#F4A9A8")]
+    assert not warn_with(r, "не найдены заголовки блоков") and not warn_with(r, "«Значение»")
+
+
+def test_config_without_block_titles_uses_value_headers() -> None:
+    r = parse_workbook(_config_workbook(None, header_row=5))
+    # no titles: the «Значение» columns are taken as Статусы, Типы, … in order
+    assert [(it["value"], it["color"]) for it in r.dicts["status"]] == [("Backlog", "#E8EAED"), ("Done", "#D9EAD3")]
+    assert all(it["value"] != "Значение" for kind in r.dicts for it in r.dicts[kind])
+    assert warn_with(r, "не найдены заголовки блоков", "«Значение» строки 5")
+
+
+def test_huge_or_bad_ids_get_new_ids() -> None:
+    """Regression: 'T-99999999999999999999' / 1e300 became task numbers (DB overflow, next id far ahead)."""
+    r = parse_workbook(mini_workbook([
+        {"ID": "T-1", "Задача": "a"},
+        {"ID": "T-99999999999999999999", "Задача": "b"},
+        {"Задача": "c"},
+        {"ID": 1e300, "Задача": "d"},
+        {"ID": -5, "Задача": "e"},
+        {"ID": "T-" + "9" * 5000, "Задача": "f"},        # beyond int()'s digit limit
+        {"ID": "T-0000000000000000007", "Задача": "g"},  # absurd zero padding → T-7
+        {"ID": "T-999999", "Задача": "h"},               # the largest accepted number
+    ]))
+    assert [(t["id"], t["num"]) for t in r.tasks] == [
+        ("T-1", 1), ("T-1000000", 1000000), ("T-1000001", 1000001), ("T-1000002", 1000002),
+        ("T-1000003", 1000003), ("T-1000004", 1000004), ("T-7", 7), ("T-999999", 999999)]
+    assert r.summary["max_num"] == 1000004
+    assert len(warn_with(r, "слишком большой номер", str(xlsx_io.TASK_NUM_MAX))) == 3
+    assert warn_with(r, "«-5»", "не распознан") and warn_with(r, "нестандартно", "T-7")
+
+
+def test_created_at_unreadable_values_are_reported() -> None:
+    r = parse_workbook(mini_workbook([
+        {"ID": "T-1", "Задача": "a", "Создана#2": "bad"},
+        {"ID": "T-2", "Задача": "b", "Создана": date(2026, 7, 27), "Создана#2": "вчера"},
+        {"ID": "T-3", "Задача": "c", "Создана#2": "2026/07/29 11:09:54"},
+        {"ID": "T-4", "Задача": "d", "Создана": "29.07.2026 11:09"},
+        {"ID": "T-5", "Задача": "e", "Начало": "2026/08/03", "Конец": "2026.08.04", "Дедлайн": "46240"},
+    ]))
+    t = by_id(r)
+    assert warn_with(r, "строка 2, T-1", "«bad»", "время импорта")
+    assert t["T-2"]["created_at"] == "2026-07-26T21:00:00.000Z"
+    assert warn_with(r, "строка 3, T-2", "«вчера»", "соседнего")
+    assert t["T-3"]["created_at"] == "2026-07-29T08:09:54.000Z"
+    assert t["T-4"]["created_at"] == "2026-07-29T08:09:00.000Z"
+    assert (t["T-5"]["start_date"], t["T-5"]["end_date"], t["T-5"]["deadline"]) == \
+        ("2026-08-03", "2026-08-04", "2026-08-06")
+    assert len(warn_with(r, "Создана")) == 2 and not warn_with(r, "дату")
 
 
 # ─── export ──────────────────────────────────────────────────────────────────
@@ -612,11 +801,12 @@ def test_export_sheet_order(exported) -> None:
 def test_export_backlog_layout(exported, stats_case) -> None:
     ws = exported["Бэклог"]
     assert [c.value for c in ws[1]] == list(BACKLOG_HEADERS)
+    # same columns, same order as the source sheet (incl. the computed «Когда» and «Перейти»)
     assert BACKLOG_HEADERS == ("ID", "Стрим", "Задача", "Jira", "Тип", "Статус", "Ответственный", "Приоритет",
                                "Начало", "Конец", "Дедлайн", "Когда", "Зависит от", "Прогресс", "Комментарий",
-                               "Архив", "Создана", "Создана")
+                               "Архив", "Создана", "Создана", "Перейти")
     assert ws.freeze_panes == "D2"
-    assert ws.auto_filter.ref == "A1:R9"
+    assert ws.auto_filter.ref == "A1:S9"
     h = ws["A1"]
     assert h.font.b and h.fill.fill_type == "solid"
     assert ws.column_dimensions["C"].width == 60
@@ -757,6 +947,111 @@ def test_export_odd_inputs() -> None:
     assert wb["Бэклог"]["C3"].value == "управляющийсимвол"      # XML-illegal control char stripped
     r = parse_workbook(data)
     assert r.summary["person_sheets"] and not r.drift        # person sheets recognised via «Исполнитель: …»
+
+
+def assert_xml_well_formed(data: bytes) -> None:
+    import zipfile
+    from xml.etree import ElementTree as ET
+    z = zipfile.ZipFile(io.BytesIO(data))
+    for name in z.namelist():
+        if name.endswith((".xml", ".rels")):
+            ET.fromstring(z.read(name))      # raises on a malformed part
+
+
+def test_export_strips_characters_xml_cannot_carry() -> None:
+    """Regression: U+FFFE/U+FFFF (and lone surrogates) reached the sheet XML and corrupted the whole file."""
+    bad = "a￾b￿c\ud800d\x01e"
+    dicts = {"person": [dict_item("person", "Аида" + "￿", 1, extra={"login": "a￿b", "n": "\x02"})],
+             "status": [dict_item("status", "Done￾", 1, color="#D9EAD3", final=True)]}
+    tasks = [mk_task("T-1", "title " + bad, 1, comment=bad, progress=bad, depends_on=bad, owner="Аида￿",
+                     status="Done￾", jira="https://jira.example.test/browse/X-1" + "￿")]
+    data = build_workbook(tasks, dicts, today=TODAY)
+    assert_xml_well_formed(data)
+    r = parse_workbook(data)
+    t = r.tasks[0]
+    assert (t["title"], t["comment"], t["progress"]) == ("title abcde", "abcde", "abcde")
+    assert t["owner"] == "Аида" and t["status"] == "Done" and t["jira"] == "https://jira.example.test/browse/X-1"
+    assert r.dicts["person"][0]["value"] == "Аида"
+    assert r.dicts["person"][0]["extra"] == {"login": "a￿b", "n": "\x02"}   # JSON escapes keep «Доп.» exact
+    assert r.dicts["status"][0]["final"] is True and not r.drift and r.warnings == []
+
+
+def test_export_person_sheet_names_are_valid_and_found_again() -> None:
+    """Regression: a control character in a person name made xl/workbook.xml malformed; a person called
+    «Конфиг» hijacked the dictionaries on re-import; 'a/b' vs 'a_b' sheets were mixed up."""
+    names = ["Иван\x01", "Ива\nн", "Конфиг", "⚙ Конфиг", "Статистика", "a/b", "a_b", "'Кавычки'",
+             "Очень-очень длинное имя исполнителя 😀😀😀😀", "Гант"]
+    dicts = {"person": [dict_item("person", n, i) for i, n in enumerate(names, start=1)],
+             "status": [dict_item("status", "Backlog", 1, color="#E8EAED"),
+                        dict_item("status", "Done", 2, color="#D9EAD3", final=True),
+                        dict_item("status", "Old", 3, active=False)],
+             "stream": [dict_item("stream", "КЧ ММ", 1, color="#F4A9A8")]}
+    tasks = [mk_task(f"T-{i}", f"задача {i}", i, owner=n, status="Backlog", stream="КЧ ММ")
+             for i, n in enumerate(names, start=1)]
+    data = build_workbook(tasks, dicts, today=TODAY)
+    assert_xml_well_formed(data)
+    wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True)
+    titles = wb.sheetnames
+    assert titles[0] == "Бэклог" and titles[-2:] == ["Статистика", "Справочники"]
+    assert "Иван" in titles and "Ива н" in titles and "a_b" in titles and "a_b (2)" in titles
+    assert "Конфиг (2)" in titles and "⚙ Конфиг (2)" in titles and "Статистика (2)" in titles
+    for n in titles:
+        assert len(n.encode("utf-16-le")) <= 62 and not re.search(r"[\x00-\x1f\[\]:*?/\\]", n)
+        assert not n.startswith("'") and not n.endswith("'")
+    wb.close()
+    r = parse_workbook(data)
+    assert r.summary["config_sheet"] == "Справочники"
+    assert r.warnings == [] and r.drift == []
+    assert {it["value"]: (it["color"], it["active"]) for it in r.dicts["status"]} == \
+        {"Backlog": ("#E8EAED", True), "Done": ("#D9EAD3", True), "Old": (None, False)}
+    assert len(r.summary["person_sheets"]) == len(names)
+    assert [t["owner"] for t in r.tasks] == ["Иван"] + names[1:]
+
+
+def test_export_goto_column_links_person_sheets() -> None:
+    dicts = {"person": [dict_item("person", "Аида", 1), dict_item("person", "Соня", 2, active=False),
+                        dict_item("person", "O'Neil", 3)]}
+    tasks = [mk_task("T-1", "a", 1, owner="Аида"), mk_task("T-2", "b", 2, owner="Соня"), mk_task("T-3", "c", 3),
+             mk_task("T-4", "d", 4, owner="O'Neil")]
+    wb = openpyxl.load_workbook(io.BytesIO(build_workbook(tasks, dicts, today=TODAY)))
+    ws = wb["Бэклог"]
+    assert ws["S1"].value == "Перейти"
+    assert ws["S2"].value == "→ Аида" and ws["S2"].hyperlink.location == "'Аида'!A1"
+    assert ws["S3"].value == "Соня" and ws["S3"].hyperlink is None          # inactive → no sheet
+    assert ws["S4"].value is None
+    assert ws["S5"].hyperlink.location == "'O''Neil'!A1"
+    assert "Перейти" not in [c.value for c in wb["Аида"][2]]
+
+
+def test_export_dates_before_1900_round_trip_as_text() -> None:
+    """Regression: 0026-09-30 became serial -684190 (#### in Excel); 1899-12-30/31 came back as a time."""
+    days = ["1899-12-30", "1899-12-31", "0026-09-30", "1900-02-28", "1900-03-01", "9999-12-31"]
+    tasks = [mk_task(f"T-{i}", "d", i, start_date=d, deadline=d, created_at="0001-01-01T00:00:00.000Z")
+             for i, d in enumerate(days, start=1)]
+    for tz in ("Europe/Moscow", "America/New_York"):       # year 1 shifted by a negative offset must not crash
+        data = build_workbook(tasks, {}, today=TODAY, tz=tz)
+        ws = openpyxl.load_workbook(io.BytesIO(data))["Бэклог"]
+        assert ws["I2"].value == "1899-12-30" and ws["I2"].data_type == "s"
+        assert ws["I4"].value == "0026-09-30"
+        assert ws["I6"].is_date and ws["I6"].value.date() == date(1900, 3, 1)
+        r = parse_workbook(data, tz=tz)
+        assert [(t["start_date"], t["deadline"]) for t in r.tasks] == [(d, d) for d in days]
+        assert not [w for w in r.warnings if "дат" in w]
+
+
+def test_no_config_uses_default_order_and_colors() -> None:
+    r = parse_workbook(mini_workbook([
+        {"ID": "T-1", "Задача": "a", "Статус": "done", "Стрим": "Марафон"},
+        {"ID": "T-2", "Задача": "b", "Статус": "In Progress", "Стрим": "Свой стрим"},
+        {"ID": "T-3", "Задача": "c", "Статус": "Backlog", "Стрим": "КЧ МК"},
+        {"ID": "T-4", "Задача": "d", "Статус": "Готово"},
+    ]))
+    assert [(it["value"], it["color"], it["final"], it["sort_order"]) for it in r.dicts["status"]] == [
+        ("Backlog", "#E8EAED", False, 1), ("In Progress", "#C9DAF8", False, 2), ("Done", "#D9EAD3", True, 3),
+        ("Готово", None, True, 4)]
+    assert [(it["value"], it["color"]) for it in r.dicts["stream"]] == \
+        [("КЧ МК", "#F9CFE3"), ("Марафон", "#A4C2F4"), ("Свой стрим", None)]
+    assert by_id(r)["T-1"]["status"] == "Done" and warn_with(r, "«done»", "«Done»")
 
 
 # ─── round trip ──────────────────────────────────────────────────────────────

@@ -32,10 +32,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, time as dtime
+from datetime import date, datetime, time as dtime
 from typing import Any
 from collections.abc import Callable, Mapping
 from zoneinfo import ZoneInfo
@@ -122,6 +123,41 @@ def _closed_at(old_status: str | None, new_status: str | None, old_closed: str |
     return None
 
 
+@dataclass(frozen=True)
+class Context:
+    """Server settings a command handler may need (pure data, no I/O)."""
+    admins: frozenset[str] = frozenset()
+
+
+def lockout(message: str, **details: Any) -> CommandError:
+    return CommandError(409, "lockout", message, details)
+
+
+def _guard_person_change(conn: sqlite3.Connection, ctx: Context, actor: str, value: str, *,
+                         rename_to: str | None = None) -> None:
+    """Refuse a person deactivation / delete / rename that would lock people out.
+
+    Login and every session need an ACTIVE person, so we refuse: taking
+    yourself out (a rename of yourself is fine — you just log in under the
+    new name), leaving no active person at all, and leaving none of the
+    TRACKER_ADMINS names active (when that list is configured).
+    """
+    active = {it["value"] for it in db.list_dict_kind(conn, "person") if it["active"]}
+    if value not in active:
+        return  # an inactive person can't log in anyway: nothing changes
+    after = active - {value}
+    if rename_to is not None:
+        after.add(rename_to)
+    elif value == actor:
+        raise lockout("Нельзя отключить или удалить самого себя — попросите другого администратора",
+                      kind="person", value=value)
+    if not after:
+        raise lockout("Должен остаться хотя бы один активный участник", kind="person", value=value)
+    if ctx.admins and (active & ctx.admins) and not (after & ctx.admins):
+        raise lockout("Не останется ни одного активного администратора из TRACKER_ADMINS "
+                      "(сначала добавьте нужное имя в TRACKER_ADMINS)", kind="person", value=value)
+
+
 def _allocate_num(conn: sqlite3.Connection) -> int:
     num = int(db.get_meta(conn, "next_task_num") or 1)
     while conn.execute("SELECT 1 FROM tasks WHERE num=? OR id=?", (num, f"T-{num}")).fetchone():
@@ -132,7 +168,8 @@ def _allocate_num(conn: sqlite3.Connection) -> int:
 
 # ─── task commands ───────────────────────────────────────────────────────────
 
-def _task_create(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> tuple[dict, list[dict]]:
+def _task_create(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
+                 ctx: Context) -> tuple[dict, list[dict]]:
     data = cmd.get("data")
     if not isinstance(data, dict):
         raise malformed("data должен быть объектом с полями задачи")
@@ -175,7 +212,8 @@ def _task_create(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> t
 _MISSING = object()
 
 
-def _task_update(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> tuple[dict, list[dict]]:
+def _task_update(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
+                 ctx: Context) -> tuple[dict, list[dict]]:
     task_id = cmd.get("task_id")
     changes = cmd.get("changes")
     force = cmd.get("force", False)
@@ -247,7 +285,8 @@ def _task_update(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> t
     return _response(result, event=ev, task=task, conflicts=conflicts), [ev]
 
 
-def _task_delete(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> tuple[dict, list[dict]]:
+def _task_delete(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
+                 ctx: Context) -> tuple[dict, list[dict]]:
     task_id = cmd.get("task_id")
     if not isinstance(task_id, str) or not task_id:
         raise malformed("task_id обязателен")
@@ -268,7 +307,8 @@ def _dict_event(conn, *, now, actor, cmd, type, kind, value, payload) -> dict:
                            version=None, payload=payload, cmd_id=cmd.get("cmd_id"), result="applied")
 
 
-def _dict_upsert(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> tuple[dict, list[dict]]:
+def _dict_upsert(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
+                 ctx: Context) -> tuple[dict, list[dict]]:
     try:
         kind = domain.normalize_kind(cmd.get("kind"))
         value = domain.normalize_dict_value(cmd.get("value"))
@@ -293,13 +333,16 @@ def _dict_upsert(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> t
             item["extra"] = domain.merge_extra(existing["extra"], patch["extra"])
         if item == existing:
             return _response("noop"), []
+        if kind == "person" and existing["active"] and not item["active"]:
+            _guard_person_change(conn, ctx, actor, value)
         db.save_dict_item(conn, item)
     ev = _dict_event(conn, now=now, actor=actor, cmd=cmd, type="dict.changed", kind=kind, value=value,
                      payload={"kind": kind, "items": [item]})
     return _response("applied", event=ev), [ev]
 
 
-def _dict_rename(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> tuple[dict, list[dict]]:
+def _dict_rename(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
+                 ctx: Context) -> tuple[dict, list[dict]]:
     try:
         kind = domain.normalize_kind(cmd.get("kind"))
         old = domain.normalize_dict_value(cmd.get("old"), "old")
@@ -314,6 +357,8 @@ def _dict_rename(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> t
     if db.get_dict_item(conn, kind, new) is not None:
         raise CommandError(409, "dict_conflict", f"Значение «{new}» уже есть в справочнике",
                            {"kind": kind, "value": new})
+    if kind == "person":
+        _guard_person_change(conn, ctx, actor, old, rename_to=new)
     conn.execute("UPDATE dict_items SET value=? WHERE kind=? AND value=?", (new, kind, old))
     item["value"] = new
     field_name = domain.KIND_FIELD[kind]
@@ -327,10 +372,20 @@ def _dict_rename(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> t
         tasks.append(db.get_task(conn, tid))
     ev = _dict_event(conn, now=now, actor=actor, cmd=cmd, type="dict.renamed", kind=kind, value=new,
                      payload={"kind": kind, "old": old, "new": new, "item": item, "tasks": tasks})
-    return _response("applied", event=ev), [ev]
+    # Every version bump of a task has its own task.* event, so a task's history
+    # (and any consumer that tracks versions) has no gaps. Same transaction, so
+    # these follow dict.renamed with consecutive seqs; they carry no cmd_id
+    # (idempotency is keyed on the dict.renamed event).
+    events = [ev]
+    for t in tasks:
+        events.append(db.insert_event(
+            conn, ts=now, actor=actor, type="task.updated", entity_id=t["id"], version=t["version"],
+            payload={"changes": {field_name: [old, new]}, "task": t}, cmd_id=None, result="applied"))
+    return _response("applied", event=ev), events
 
 
-def _dict_reorder(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> tuple[dict, list[dict]]:
+def _dict_reorder(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
+                  ctx: Context) -> tuple[dict, list[dict]]:
     try:
         kind = domain.normalize_kind(cmd.get("kind"))
     except ValidationError as e:
@@ -361,7 +416,8 @@ def _dict_reorder(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> 
     return _response("applied", event=ev), [ev]
 
 
-def _dict_delete(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> tuple[dict, list[dict]]:
+def _dict_delete(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
+                 ctx: Context) -> tuple[dict, list[dict]]:
     try:
         kind = domain.normalize_kind(cmd.get("kind"))
         value = domain.normalize_dict_value(cmd.get("value"))
@@ -377,13 +433,16 @@ def _dict_delete(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> t
             f"Значение «{value}» используется в задачах: {count}. Лучше сделайте его неактивным.",
             {"kind": kind, "value": value, "count": count},
         )
+    if kind == "person":
+        _guard_person_change(conn, ctx, actor, value)
     conn.execute("DELETE FROM dict_items WHERE kind=? AND value=?", (kind, value))
     ev = _dict_event(conn, now=now, actor=actor, cmd=cmd, type="dict.deleted", kind=kind, value=value,
                      payload={"kind": kind, "value": value})
     return _response("applied", event=ev), [ev]
 
 
-def _person_prefs(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> tuple[dict, list[dict]]:
+def _person_prefs(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
+                  ctx: Context) -> tuple[dict, list[dict]]:
     patch = cmd.get("patch")
     if not isinstance(patch, dict) or not patch:
         raise malformed("patch должен быть непустым объектом")
@@ -407,7 +466,7 @@ def _person_prefs(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> 
     return _response("applied", event=ev), [ev]
 
 
-HANDLERS: dict[str, Callable[[sqlite3.Connection, dict, str, str], tuple[dict, list[dict]]]] = {
+HANDLERS: dict[str, Callable[[sqlite3.Connection, dict, str, str, Context], tuple[dict, list[dict]]]] = {
     "task.create": _task_create,
     "task.update": _task_update,
     "task.delete": _task_delete,
@@ -420,17 +479,22 @@ HANDLERS: dict[str, Callable[[sqlite3.Connection, dict, str, str], tuple[dict, l
 
 
 def execute_command(conn: sqlite3.Connection, cmd: dict, actor: str, is_admin: bool,
-                    *, now: str | None = None) -> tuple[dict, list[dict]]:
-    """Run one command inside the caller's (already open) write transaction."""
+                    *, now: str | None = None,
+                    admins: frozenset[str] = frozenset()) -> tuple[dict, list[dict]]:
+    """Run one command inside the caller's (already open) write transaction.
+
+    `admins` = settings.admins (used only by the person lock-out guard)."""
     ctype = validate_envelope(cmd, is_admin)
     found = db.event_by_cmd_id(conn, cmd["cmd_id"])
     if found is not None:
         ev, _result = found
         task = None
-        if ev["type"].startswith("task.") and ev["entity_id"]:
+        # a task id from before the last import.replace names another incarnation
+        if (ev["type"].startswith("task.") and ev["entity_id"]
+                and ev["seq"] > db.last_import_seq(conn)):
             task = db.get_task(conn, ev["entity_id"])
         return _response("duplicate", event=ev, task=task), []
-    return HANDLERS[ctype](conn, cmd, actor, now or domain.now_iso())
+    return HANDLERS[ctype](conn, cmd, actor, now or domain.now_iso(), Context(frozenset(admins)))
 
 
 # ─── import.replace (internal) ───────────────────────────────────────────────
@@ -445,7 +509,7 @@ def _import_closed_at(task: dict, created_at: str, now: str, tz: ZoneInfo) -> st
     """Closed-at for tasks imported in a FINAL status (the sheet has no close time).
 
     Rule: «Конец» (end_date) at 12:00 local time if present, clamped to
-    [created_at, now]; otherwise created_at.
+    [created_at, now]; otherwise created_at. (created_at is already <= now.)
     """
     end = task.get("end_date")
     if not end:
@@ -463,15 +527,54 @@ def _import_closed_at(task: dict, created_at: str, now: str, tz: ZoneInfo) -> st
     return ts
 
 
-def _normalize_created_at(value: Any, now: str) -> str:
-    if isinstance(value, datetime):
-        return domain.now_iso(value)
-    if isinstance(value, str) and value.strip():
+def _normalize_created_at(value: Any, now: str, tz: ZoneInfo) -> str:
+    """created_at of an imported task as a UTC timestamp.
+
+    datetime (naive → in `tz`), date (midnight in `tz`) or an ISO string;
+    anything else / unparseable / out of range → `now`. Never in the future.
+    """
+    try:
+        if isinstance(value, datetime):
+            dt = value if value.tzinfo is not None else value.replace(tzinfo=tz)
+        elif isinstance(value, date):
+            dt = datetime.combine(value, dtime(0, 0), tzinfo=tz)
+        elif isinstance(value, str) and value.strip():
+            dt = domain.parse_iso_ts(value)
+        else:
+            return now
+        if not 1900 <= dt.year <= 9999:
+            return now
+        ts = domain.now_iso(dt)
+    except (ValueError, OverflowError, TypeError):
+        return now
+    return min(ts, now)  # same fixed-width format: string order == time order
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        f = float(value)
+    except OverflowError:
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _json_safe(obj: dict) -> dict:
+    """Drop the keys of a (caller-supplied) summary that are not valid JSON."""
+    out = {}
+    for k, v in obj.items():
         try:
-            return domain.now_iso(domain.parse_iso_ts(value))
-        except ValueError:
-            pass
-    return now
+            db.dumps({str(k): v})
+        except (TypeError, ValueError, RecursionError):
+            continue
+        out[str(k)] = v
+    return out
+
+
+def _short(value: Any, n: int = 60) -> str:
+    s = value if isinstance(value, str) else repr(value)
+    return s if len(s) <= n else s[: n - 1] + "…"
 
 
 def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: str,
@@ -481,15 +584,19 @@ def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: st
     `data` is duck-typed: an object or mapping with `tasks`, `dicts`, and
     optionally `summary`, `warnings`, `drift`. Runs inside the caller's write
     transaction and appends one `import.done` event (clients must resync).
+    Everything is re-validated here (the loader is also a public API): bad
+    values are cleared / defaulted with a warning instead of failing the import.
     """
     try:
         tz = ZoneInfo(tz_name)
-    except Exception:  # pragma: no cover - invalid tz falls back to UTC
+    except Exception:  # pragma: no cover - load_settings validates TRACKER_TZ
         tz = ZoneInfo("UTC")
     tasks_in = list(_get(data, "tasks", None) or [])
     dicts_in = dict(_get(data, "dicts", None) or {})
-    summary_in = dict(_get(data, "summary", None) or {})
+    summary_in = _json_safe(dict(_get(data, "summary", None) or {}))
     warnings: list[str] = []
+    # ids are never reused (SPEC §3): new ids continue after everything ever allocated
+    prev_next_num = int(db.get_meta(conn, "next_task_num") or 1)
 
     conn.execute("DELETE FROM tasks")
     conn.execute("DELETE FROM dict_items")
@@ -498,17 +605,14 @@ def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: st
     defaults = domain.default_dicts()
     values: dict[str, set[str]] = {k: set() for k in domain.KINDS}
     order_max: dict[str, float] = {k: 0.0 for k in domain.KINDS}
-    for kind in domain.KINDS:
-        items = list(dicts_in.get(kind) or [])
-        if not items:
-            items = defaults[kind]
-            warnings.append(f"Справочник «{kind}» пуст в файле — взяты значения по умолчанию")
+
+    def load_items(kind: str, items: list) -> None:
         for i, raw in enumerate(items, start=1):
             value = raw.get("value") if isinstance(raw, Mapping) else raw
-            if not isinstance(value, str) or not value.strip():
+            if not isinstance(value, str):
                 continue
-            value = value.strip()[: domain.DICT_VALUE_MAX]
-            if value in values[kind]:
+            value = domain.clean_text(value).strip()[: domain.DICT_VALUE_MAX]
+            if not value or value in values[kind]:
                 continue
             raw = raw if isinstance(raw, Mapping) else {}
             try:
@@ -516,17 +620,29 @@ def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: st
             except ValidationError:
                 color = None
                 warnings.append(f"Некорректный цвет у «{value}» ({kind}) — сброшен")
-            so = raw.get("sort_order")
-            sort_order = float(so) if isinstance(so, (int, float)) and not isinstance(so, bool) else float(i)
-            extra = raw.get("extra") if isinstance(raw.get("extra"), Mapping) else {}
-            if kind == "person" and extra.get("era") not in (None, *domain.ERA_IDS):
-                extra = {k: v for k, v in extra.items() if k != "era"}
+            so = _finite_number(raw.get("sort_order"))
+            sort_order = so if so is not None else float(i)
+            extra, dropped = domain.sanitize_extra(raw.get("extra"))
+            if dropped:
+                warnings.append(f"«{value}» ({kind}): некорректные поля «Доп.» отброшены: "
+                                + ", ".join(_short(k, 30) for k in dropped[:5]))
             item = {"kind": kind, "value": value, "color": color, "sort_order": sort_order,
-                    "active": bool(raw.get("active", True)),
-                    "final": bool(raw.get("final", False)), "extra": dict(extra)}
+                    "active": domain.loose_bool(raw.get("active"), True),
+                    "final": domain.loose_bool(raw.get("final"), False), "extra": extra}
             db.insert_dict_item(conn, item)
             values[kind].add(value)
             order_max[kind] = max(order_max[kind], sort_order)
+
+    for kind in domain.KINDS:
+        load_items(kind, list(dicts_in.get(kind) or []))
+        if not values[kind]:
+            load_items(kind, defaults[kind])
+            warnings.append(f"Справочник «{kind}» пуст в файле — взяты значения по умолчанию")
+    if not conn.execute("SELECT 1 FROM dict_items WHERE kind='person' AND active=1").fetchone():
+        # nobody could log in any more (login needs an active person)
+        conn.execute("UPDATE dict_items SET active=1 WHERE kind='person'")
+        warnings.append("В файле нет ни одного активного исполнителя — все исполнители включены, "
+                        "иначе никто не смог бы войти")
 
     def ensure_dict_value(kind: str, value: str) -> None:
         if value in values[kind]:
@@ -548,20 +664,24 @@ def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: st
         raw = dict(raw) if isinstance(raw, Mapping) else {}
         title = domain.normalize_field("title", raw.get("title"), strict=False)
         if not isinstance(title, str) or not title:
-            warnings.append(f"Строка без названия пропущена (id {raw.get('id') or '—'})")
+            warnings.append(f"Строка без названия пропущена (id {_short(raw.get('id') or '—', 40)})")
             continue
         tid = raw.get("id")
-        tid = tid.strip() if isinstance(tid, str) and tid.strip() else None
-        num = raw.get("num") if isinstance(raw.get("num"), int) else domain.task_num_from_id(tid)
-        if tid is None or num is None or num in used_nums or tid in used_ids:
+        tid = (domain.clean_text(tid).strip() or None) if isinstance(tid, str) else None
+        num = None
+        if tid is not None and len(tid) <= domain.TASK_ID_MAX:
+            rn = raw.get("num")
+            num = rn if isinstance(rn, int) and not isinstance(rn, bool) else domain.task_num_from_id(tid)
+        if (tid is None or num is None or not 0 <= num <= domain.TASK_NUM_MAX
+                or num in used_nums or tid in used_ids):
             if tid is not None:
-                warnings.append(f"ID {tid} повторяется или некорректен — присвоен новый")
+                warnings.append(f"ID {_short(tid, 40)} повторяется или некорректен — присвоен новый")
             tid, num = None, None
         else:
             used_nums.add(num)
             used_ids.add(tid)
         rows.append((raw, tid, num))
-    next_num = max(used_nums, default=0) + 1
+    next_num = max(max(used_nums, default=0) + 1, prev_next_num)
 
     loaded = archived = 0
     for rank_default, (raw, tid, num) in enumerate(rows, start=1):
@@ -589,12 +709,14 @@ def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: st
                     task[fname] = None
                     if v not in (None, ""):
                         warnings.append(f"{tid}: некорректное значение «{domain.FIELD_LABELS[fname]}» "
-                                        f"({v!r}) — очищено")
+                                        f"({_short(v)}) — очищено")
         for fname, kind in domain.DICT_FIELDS.items():
             if task[fname] is not None:
                 ensure_dict_value(kind, task[fname])
-        created_at = _normalize_created_at(raw.get("created_at"), now)
-        created_by = raw.get("created_by") if isinstance(raw.get("created_by"), str) else None
+        created_at = _normalize_created_at(raw.get("created_at"), now, tz)
+        cb = raw.get("created_by")
+        created_by = ((domain.clean_text(cb).strip()[: domain.DICT_VALUE_MAX] or None)
+                      if isinstance(cb, str) else None)
         task.update({
             "id": tid, "num": num, "archived": bool(task["archived"]),
             "created_at": created_at, "created_by": created_by,
@@ -608,7 +730,7 @@ def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: st
         archived += 1 if task["archived"] else 0
 
     max_num = conn.execute("SELECT COALESCE(MAX(num), 0) FROM tasks").fetchone()[0]
-    db.set_meta(conn, "next_task_num", str(int(max_num) + 1))
+    db.set_meta(conn, "next_task_num", str(max(int(max_num) + 1, prev_next_num)))
 
     summary = dict(summary_in)
     summary.update({
@@ -619,6 +741,7 @@ def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: st
     })
     ev = db.insert_event(conn, ts=now, actor=actor, type="import.done", entity_id=None, version=None,
                          payload={"summary": summary}, cmd_id=cmd_id, result="applied")
+    db.set_meta(conn, "last_import_seq", str(ev["seq"]))
     return _response("applied", event=ev, summary=summary, warnings=warnings), [ev]
 
 
@@ -796,7 +919,8 @@ class EventProcessor:
                         resp, events = execute_internal(conn, item.internal, item.cmd, item.actor,
                                                         tz=self.settings.tz)
                     else:
-                        resp, events = execute_command(conn, item.cmd, item.actor, item.is_admin)
+                        resp, events = execute_command(conn, item.cmd, item.actor, item.is_admin,
+                                                       admins=self.settings.admins)
                 out.append((True, resp, events))
             except CommandError as e:
                 out.append((False, e, []))

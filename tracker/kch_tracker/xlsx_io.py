@@ -18,8 +18,9 @@ module stays importable (and testable) on its own.
 
 Reading strategy (the real export has sheets with 80k formatted empty rows and
 no ``<dimension>`` tag): workbooks are opened in ``read_only`` mode with
-``data_only=False`` and every table is scanned until ``EMPTY_RUN_LIMIT``
-consecutive blank rows. Google "DUMMYFUNCTION" formulas carry their cached
+``data_only=False``; a table is scanned cell by cell until ``EMPTY_RUN_LIMIT``
+consecutive blank rows, and the rest of the sheet only by a fast regex pass over its
+raw XML — rows with values further down are then read as well. Google "DUMMYFUNCTION" formulas carry their cached
 value inside the formula text (``=IFERROR(__xludf.DUMMYFUNCTION(...),"cached")``)
 and are resolved from it; ``ArrayFormula`` cells are treated as empty. Only if a
 data cell holds some other formula is the file opened a second time with
@@ -32,6 +33,7 @@ import json
 import math
 import re
 import zipfile
+import zlib
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -40,7 +42,6 @@ from typing import Any, BinaryIO, Callable, Iterable
 from zoneinfo import ZoneInfo
 
 import openpyxl
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import from_excel
@@ -51,7 +52,7 @@ from openpyxl.worksheet.hyperlink import Hyperlink
 __all__ = [
     "ImportResult", "XlsxImportError", "parse_workbook", "build_workbook", "when_text",
     "BACKLOG_SHEET", "DICTS_SHEET", "STATS_SHEET", "BACKLOG_HEADERS", "PERSON_HEADERS",
-    "DRIFT_FIELDS", "EMPTY_RUN_LIMIT", "MAX_UNCOMPRESSED_BYTES",
+    "DRIFT_FIELDS", "EMPTY_RUN_LIMIT", "MAX_UNCOMPRESSED_BYTES", "TASK_NUM_MAX",
 ]
 
 # ─── constants (duplicated from domain.py on purpose) ────────────────────────
@@ -91,10 +92,10 @@ BACKLOG_COLUMNS: tuple[tuple[str, str], ...] = (
     ("status", "Статус"), ("owner", "Ответственный"), ("priority", "Приоритет"),
     ("start_date", "Начало"), ("end_date", "Конец"), ("deadline", "Дедлайн"), ("when", "Когда"),
     ("depends_on", "Зависит от"), ("progress", "Прогресс"), ("comment", "Комментарий"),
-    ("archived", "Архив"), ("created_date", "Создана"), ("created_ts", "Создана"),
+    ("archived", "Архив"), ("created_date", "Создана"), ("created_ts", "Создана"), ("goto", "Перейти"),
 )
 PERSON_COLUMNS: tuple[tuple[str, str], ...] = tuple(
-    (k, h) for k, h in BACKLOG_COLUMNS if k not in ("owner", "created_date", "created_ts")
+    (k, h) for k, h in BACKLOG_COLUMNS if k not in ("owner", "created_date", "created_ts", "goto")
 )
 BACKLOG_HEADERS: tuple[str, ...] = tuple(h for _, h in BACKLOG_COLUMNS)
 PERSON_HEADERS: tuple[str, ...] = tuple(h for _, h in PERSON_COLUMNS)
@@ -118,12 +119,44 @@ _CONFIG_MAX_COL = 80
 _EXPORT_BLOCK_HEADERS = ("Значение", "Цвет", "Порядок", "Активен", "Финальный", "Задач", "► список", "Доп.")
 _EXPORT_BLOCK_STRIDE = len(_EXPORT_BLOCK_HEADERS) + 1
 
-EMPTY_RUN_LIMIT = 2000        # stop scanning a table after this many consecutive blank rows
+_CONFIG_SEARCH_ROWS = 10     # block titles / headers are looked for in the first rows of «⚙ Конфиг»
+
+EMPTY_RUN_LIMIT = 2000        # after this many consecutive blank rows the rest of a table is only peeked at
 MAX_UNCOMPRESSED_BYTES = 512 * 2**20   # the real export is ~42 MB unpacked
 _HEADER_SEARCH_ROWS = 5
+TASK_NUM_MAX = 999_999        # larger numbers in imported IDs are typos: such tasks get a new ID
+_TASK_ID_MAX_LEN = 16         # longer (zero-padded) IDs are rewritten as T-<num>
 
 _TRUE_STRINGS = frozenset({"true", "истина", "да", "yes", "y", "1", "x", "✓", "✔", "+", "v"})
 _FINAL_GUESS = frozenset({"done", "cancelled", "canceled", "готово", "выполнено", "отменено", "отменена"})
+
+# default dictionaries (SPEC §3): order, colors and final flags used when the file has no «⚙ Конфиг»
+_DEFAULT_DICTS: dict[str, tuple[tuple[str, str | None, bool], ...]] = {
+    "status": (("Backlog", "#E8EAED", False), ("In Progress", "#C9DAF8", False), ("Blocked", "#F4CCCC", False),
+               ("Review", "#FFF2CC", False), ("Done", "#D9EAD3", True), ("Cancelled", "#EFEFEF", True)),
+    "type": tuple((v, None, False) for v in (
+        "Реализация первой версии", "Доработка методологии", "Change", "BugFix", "Исследование", "Стрим",
+        "AdHoc", "Расчет эффекта", "Формирование БТ", "Сверка")),
+    "priority": tuple((v, None, False) for v in ("1 - Высокий", "2 - Средний", "3 - Низкий")),
+    "person": tuple((v, None, False) for v in (
+        "Иван", "Аида", "Катя", "Андрей", "Юля", "Артем", "Соня", "Данила", "Даня", "Саша")),
+    "stream": (("КЧ МК", "#F9CFE3", False), ("КЧ ММ", "#F4A9A8", False), ("Марафон", "#A4C2F4", False),
+               ("Автоматизация AdminPEX", "#FFE599", False), ("Ad-hoc КЧ ММ", "#DEEAF6", False),
+               ("Режимы работы", "#FFF2CC", False), ("Прочие задачи", "#D9D2E9", False),
+               ("Доступы", "#B7E1CD", False), ("Инфраструктура", "#D0E0E3", False), ("Наем", "#D0E0E3", False),
+               ("Планировщик", "#F4A9A8", False), ("Образовательный проекты", "#D0E0E3", False),
+               ("КЧ БФ", "#F9CFE3", False)),
+}
+
+# sheets that are never personal sheets, even if a person has the same name (derived views of the
+# Google tracker and the service sheets of our own export); names with a «⚙»/«▸» prefix too
+_NOT_PERSON_SHEETS = frozenset(s.casefold() for s in (
+    "Гант", "Неделя", "Канбан", "Дашборд", "Нагрузка", STATS_SHEET, DICTS_SHEET, BACKLOG_SHEET))
+_RESERVED_SHEET_KEYS = frozenset({"бэклог", "статистика", "справочники", "конфиг"})
+
+# characters XML 1.0 cannot carry (openpyxl's ILLEGAL_CHARACTERS_RE misses the last three groups)
+_XML_ILLEGAL_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff￾￿]")
+_SHEET_TITLE_JUNK_RE = re.compile("[\x00-\x1f\x7f\ud800-\udfff￾￿]")
 
 _PERSON_TITLE_RE = re.compile(r"^\s*Исполнитель\s*:(.*)$", re.S)
 _TASK_ID_RE = re.compile(r"^T-(\d+)$")
@@ -329,10 +362,15 @@ def _norm_color(v: Any) -> tuple[str | None, bool]:
 
 _DATE_PATTERNS = (
     (re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$"), ("y", "m", "d")),
+    (re.compile(r"^(\d{4})[./](\d{1,2})[./](\d{1,2})(?:\s.*)?$"), ("y", "m", "d")),
     (re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s.*)?$"), ("d", "m", "y")),
     (re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{2})$"), ("d", "m", "yy")),
-    (re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$"), ("d", "m", "y")),
+    (re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})(?:\s.*)?$"), ("d", "m", "y")),
 )
+# date + optional time in the non-ISO spellings above (ISO goes through datetime.fromisoformat)
+_TS_RE = re.compile(r"^(\d{1,4})[./](\d{1,2})[./](\d{1,4})(?:[ T]+(\d{1,2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,6}))?)?)?$")
+_SERIAL_RE = re.compile(r"^\d{5}(?:[.,]\d+)?$")
+_EXCEL_MIN_DATE = date(1900, 3, 1)   # earlier dates have no unambiguous serial (Excel's 1900 leap-year bug)
 
 
 def _serial_to_datetime(v: float) -> datetime | None:
@@ -371,12 +409,16 @@ def _parse_date(v: Any) -> tuple[str | None, bool]:
                 return date(year, parts["m"], parts["d"]).isoformat(), True
             except ValueError:
                 return None, False
+        if _SERIAL_RE.match(s):          # a serial number stored as text («46237»)
+            dt = _serial_to_datetime(float(s.replace(",", ".")))
+            if dt:
+                return dt.date().isoformat(), True
         return None, False
     return None, False
 
 
 def _parse_ts(v: Any, zi: ZoneInfo) -> datetime | None:
-    """Cell → aware UTC datetime. Naive values are interpreted in `zi`."""
+    """Cell → aware UTC datetime. Naive values are interpreted in `zi`. None: empty or unreadable."""
     dt: datetime | None = None
     if v is None or isinstance(v, bool):
         return None
@@ -393,19 +435,36 @@ def _parse_ts(v: Any, zi: ZoneInfo) -> datetime | None:
         try:
             dt = datetime.fromisoformat(s[:-1] + "+00:00" if s.endswith("Z") else s)
         except ValueError:
-            m = re.match(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$", s)
-            if not m:
-                return None
-            d_, mo, y, hh, mi, ss = m.groups()
-            try:
-                dt = datetime(int(y), int(mo), int(d_), int(hh or 0), int(mi or 0), int(ss or 0))
-            except ValueError:
-                return None
+            dt = _ts_from_text(s)
     if dt is None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=zi)
-    return dt.astimezone(timezone.utc)
+    try:
+        return dt.astimezone(timezone.utc)
+    except (OverflowError, ValueError):   # year 1 / 9999 shifted out of range by the offset
+        return None
+
+
+def _ts_from_text(s: str) -> datetime | None:
+    """'dd.mm.yyyy[ hh:mm[:ss[.fff]]]', 'yyyy/mm/dd …', 'dd/mm/yyyy …' or a serial as text."""
+    m = _TS_RE.match(s)
+    if m:
+        a, mo, b, hh, mi, ss, frac = m.groups()
+        if len(a) == 4:
+            y, d_ = int(a), int(b)
+        elif len(b) in (2, 4):
+            y, d_ = int(b) + (2000 if len(b) == 2 else 0), int(a)
+        else:
+            return None
+        try:
+            return datetime(y, int(mo), d_, int(hh or 0), int(mi or 0), int(ss or 0),
+                            int((frac or "0").ljust(6, "0")))
+        except ValueError:
+            return None
+    if _SERIAL_RE.match(s):
+        return _serial_to_datetime(float(s.replace(",", ".")))
+    return None
 
 
 def _iso_utc(dt: datetime) -> str:
@@ -421,26 +480,30 @@ def _zone(tz: str) -> ZoneInfo:
         raise ValueError(f"Неизвестный часовой пояс: {tz!r}") from e
 
 
-def _parse_id(raw: Any) -> tuple[str | None, int | None, bool]:
-    """→ (id, num, normalized). id None + normalized True → present but unusable."""
+def _parse_id(raw: Any) -> tuple[str | None, int | None, str]:
+    """→ (id, num, how). how: "" (no ID), "ok" (verbatim), "normalized" (rewritten as T-<num>),
+    "bad" (present but unusable), "big" (number above TASK_NUM_MAX). id/num are None unless ok/normalized."""
     if raw is None or isinstance(raw, bool):
-        return None, None, False
+        return None, None, ""
     if isinstance(raw, (int, float)):
-        if isinstance(raw, float) and not raw.is_integer():
-            return None, None, True
-        return f"T-{int(raw)}", int(raw), True
+        if not math.isfinite(raw) or (isinstance(raw, float) and not raw.is_integer()) or raw < 0:
+            return None, None, "bad"
+        if raw > TASK_NUM_MAX:
+            return None, None, "big"
+        return f"T-{int(raw)}", int(raw), "normalized"
     s = _to_text(raw)
     if s is None:
-        return None, None, False
-    m = _TASK_ID_RE.match(s)
-    if m:
-        return s, int(m.group(1)), False
-    m = _LOOSE_ID_RE.match(s)
-    if m:
-        return f"T-{m.group(1)}", int(m.group(1)), True
-    if s.isdigit():
-        return f"T-{s}", int(s), True
-    return None, None, True
+        return None, None, ""
+    m = _TASK_ID_RE.match(s) or _LOOSE_ID_RE.match(s) or (re.match(r"^(\d+)$", s) if s.isascii() else None)
+    if not m:
+        return None, None, "bad"
+    digits = m.group(1).lstrip("0") or "0"
+    if len(digits) > len(str(TASK_NUM_MAX)) or int(digits) > TASK_NUM_MAX:
+        return None, None, "big"
+    num = int(digits)
+    if m.re is _TASK_ID_RE and len(s) <= _TASK_ID_MAX_LEN:
+        return s, num, "ok"
+    return f"T-{num}", num, "normalized"
 
 
 def _quote(s: Any, n: int = 60) -> str:
@@ -505,29 +568,137 @@ class _Table:
         return vals[j]
 
 
-def _scan(ws: Any, *, min_row: int, max_col: int | None, key_cols: Iterable[int] | None,
-          limit: int | None = None) -> list[tuple[int, list[Any]]]:
-    """Rows from `min_row` until `limit` (default EMPTY_RUN_LIMIT) consecutive blank rows
-    (blankness judged on key_cols)."""
-    limit = EMPTY_RUN_LIMIT if limit is None else limit
-    keys = sorted(set(key_cols)) if key_cols is not None else None
+def _scan(ws: Any, *, min_row: int, max_col: int, key_cols: Iterable[int] | None,
+          warn: Callable[[str], None] | None = None) -> list[tuple[int, list[Any]]]:
+    """Non-blank rows from `min_row` (blankness judged on key_cols; None = all columns < max_col).
+
+    Google keeps tens of thousands of formatted empty rows, so the cell-by-cell scan stops after
+    EMPTY_RUN_LIMIT consecutive blank rows. The rest of the sheet is then checked by a fast pass over
+    the raw sheet XML (_peek_rows); if it holds values further down, exactly those rows are read too."""
+    keys = sorted(set(key_cols)) if key_cols is not None else list(range(max_col))
+
+    def row_vals(cells: Any) -> list[Any]:
+        vals = [_cell_raw(c) for c in cells]
+        if len(vals) < max_col:
+            vals.extend([None] * (max_col - len(vals)))
+        return vals
+
+    def blank(vals: list[Any]) -> bool:
+        return all(_blank(vals[i]) for i in keys if i < len(vals))
+
+    limit = EMPTY_RUN_LIMIT
     out: list[tuple[int, list[Any]]] = []
     run = 0
     r = min_row - 1
+    stopped = False
     for cells in ws.iter_rows(min_row=min_row, max_col=max_col):
         r += 1
-        vals = [_cell_raw(c) for c in cells]
-        if max_col and len(vals) < max_col:
-            vals.extend([None] * (max_col - len(vals)))
-        idxs = keys if keys is not None else range(len(vals))
-        if all(_blank(vals[i]) for i in idxs if i < len(vals)):
+        vals = row_vals(cells)
+        if blank(vals):
             run += 1
             if run >= limit:
+                stopped = True
                 break
             continue
         run = 0
         out.append((r, vals))
+    if not stopped:
+        return out
+    span = _peek_rows(ws, r, keys)
+    if span is None:
+        return out
+    first, last = span
+    found: list[tuple[int, list[Any]]] = []
+    rr = first - 1
+    for cells in ws.iter_rows(min_row=first, max_row=last, max_col=max_col):
+        rr += 1
+        vals = row_vals(cells)
+        if not blank(vals):
+            found.append((rr, vals))
+    if found:
+        out.extend(found)
+        if warn:
+            a, b = found[0][0], found[-1][0]
+            rows_txt = f"строка {a}" if a == b else f"строки {a}–{b}"
+            warn(f"«{ws.title}»: {rows_txt} — ниже {limit}+ пустых строк от остальной таблицы; "
+                 "данные прочитаны, проверьте, не случайные ли это строки")
     return out
+
+
+_PEEK_CHUNK = 4 << 20
+_RAW_T_RE = re.compile(rb'\bt="([A-Za-z]+)"')
+_RAW_V_RE = re.compile(rb"<(?:\w+:)?v>(.*?)</(?:\w+:)?v>", re.S)
+_RAW_F_RE = re.compile(rb"<(?:\w+:)?f\b([^>]*)")
+_RAW_TAG_RE = re.compile(rb"<[^>]*>")
+
+
+def _peek_rows(ws: Any, after: int, cols: list[int]) -> tuple[int, int] | None:
+    """(first, last) row below `after` whose raw XML may hold a value in one of `cols` (0-based).
+
+    A regex pass over the sheet part — several times faster than openpyxl's cell parser. It is
+    conservative (a row it reports may still turn out blank; the caller re-reads those rows with
+    openpyxl) and relies on the «r» attribute of <c>, which Excel, Google and openpyxl always write."""
+    get_source = getattr(ws, "_get_source", None)   # read-only worksheets only
+    if get_source is None or not cols:
+        return None
+    letters = b"|".join(sorted({get_column_letter(j + 1).encode() for j in cols}))
+    shared = getattr(ws, "_shared_strings", None)
+    cell_re = None
+    first = last = None
+    with get_source() as src:
+        buf = b""
+        while True:
+            chunk = src.read(_PEEK_CHUNK)
+            buf += chunk
+            if cell_re is None:
+                # a literal start («<c r="») lets the regex engine search fast; keep the part's ns prefix
+                ns = re.search(rb"<(\w+:)?sheetData\b", buf)
+                if ns is None and chunk:
+                    continue
+                p = re.escape(ns.group(1)) if ns is not None and ns.group(1) else b""
+                cell_re = re.compile(b"<" + p + rb'c r="(?:' + letters + rb')(\d+)"([^>/]*)>(.*?)</' + p + b"c>",
+                                     re.S)
+            if chunk:
+                cut = buf.rfind(b"</row>")
+                if cut < 0:
+                    continue
+                cut += len(b"</row>")
+            else:
+                cut = len(buf)
+            part, buf = buf[:cut], buf[cut:]
+            for m in cell_re.finditer(part):
+                row = int(m.group(1))
+                if row <= after or (first is not None and first <= row <= last):
+                    continue
+                if _raw_cell_blank(m.group(2), m.group(3), shared):
+                    continue
+                first = row if first is None else min(first, row)
+                last = row if last is None else max(last, row)
+            if not chunk:
+                break
+    return None if first is None else (first, last)
+
+
+def _raw_cell_blank(attrs: bytes, inner: bytes, shared: Any) -> bool:
+    f = _RAW_F_RE.search(inner)
+    if f:
+        return b'array' in f.group(1)    # ArrayFormula anchors are empty for us; other formulas count
+    tm = _RAW_T_RE.search(attrs)
+    t = tm.group(1) if tm else b"n"
+    if t == b"inlineStr":
+        return not _RAW_TAG_RE.sub(b"", inner).strip()
+    vm = _RAW_V_RE.search(inner)
+    v = vm.group(1).strip() if vm else b""
+    if not v:
+        return True
+    if t == b"b":
+        return v == b"0"
+    if t == b"s" and shared is not None:
+        try:
+            return not str(shared[int(v)]).strip()
+        except (ValueError, IndexError, TypeError):
+            return False
+    return False
 
 
 def _head_rows(ws: Any, n: int) -> list[list[Any]]:
@@ -550,7 +721,8 @@ def _find_header(head: list[list[Any]], required: Iterable[str]) -> tuple[int, d
     return None
 
 
-def _read_table(ws: Any, required: Iterable[str], warn: Callable[[str], None] | None) -> _Table | None:
+def _read_table(ws: Any, required: Iterable[str], warn: Callable[[str], None], *,
+                dup_warn: bool = True) -> _Table | None:
     head = _head_rows(ws, _HEADER_SEARCH_ROWS)
     hit = _find_header(head, required)
     if hit is None:
@@ -564,12 +736,12 @@ def _read_table(ws: Any, required: Iterable[str], warn: Callable[[str], None] | 
                 cols["created_ts"] = idxs[1]
             continue
         cols[key] = idxs[0]
-        if len(idxs) > 1 and warn and key not in _COMPUTED_KEYS:
+        if len(idxs) > 1 and dup_warn and key not in _COMPUTED_KEYS:
             warn(f"«{ws.title}»: столбец «{FIELD_LABELS.get(key, key)}» встречается {len(idxs)} раза — "
                  f"использован первый ({get_column_letter(idxs[0] + 1)})")
     relevant = {j for k, j in cols.items() if k not in _COMPUTED_KEYS}
     max_col = max(cols.values()) + 1
-    rows = _scan(ws, min_row=header_row + 1, max_col=max_col, key_cols=relevant)
+    rows = _scan(ws, min_row=header_row + 1, max_col=max_col, key_cols=relevant, warn=warn)
     return _Table(ws.title, header_row, cols, rows, relevant)
 
 
@@ -614,24 +786,49 @@ _CONFIG_ROLES = {
 }
 
 
-def _config_layout(sheet: str, rows: list[tuple[int, list[Any]]],
-                   warn: Callable[[str], None]) -> dict[str, dict[str, int]]:
-    """kind → {role: column index}. Blocks are found by their titles in row 3
-    («Статусы», «Типы», …), roles by the headers in row 4 («Значение», «Цвет», …)."""
+@dataclass
+class _ConfigLayout:
+    first_row: int                        # first data row
+    kinds: dict[str, dict[str, int]]      # kind → {role: column index}
+
+
+def _config_layout(sheet: str, rows: list[tuple[int, list[Any]]], warn: Callable[[str], None]) -> _ConfigLayout:
+    """Where the blocks of «⚙ Конфиг» / «Справочники» are. Normally the block titles («Статусы»,
+    «Типы», …) are in row 3 and the headers («Значение», «Цвет», …) in row 4, but rows may have been
+    inserted above: the title row is searched in the first _CONFIG_SEARCH_ROWS rows, the header row
+    right below it. Without titles, every «Значение» header starts a block (standard kind order)."""
     by_r = dict(rows)
-    title_row = by_r.get(_CONFIG_TITLE_ROW, [])
-    header_row = by_r.get(_CONFIG_HEADER_ROW, [])
-    starts: dict[str, int] = {}
-    for j, v in enumerate(title_row):
-        kind = _KIND_BY_TITLE.get(_norm_header(v))
-        if kind and kind not in starts:
-            starts[kind] = j
-    if not starts:
-        starts = dict(_FALLBACK_BLOCK_STARTS)
-        warn(f"«{sheet}»: не найдены заголовки блоков (строка {_CONFIG_TITLE_ROW}) — "
-             "использованы стандартные позиции столбцов A, I, Q, Y, AG")
+
+    def is_header_row(r: int) -> bool:
+        return any(_norm_header(v) == "значение" for v in by_r.get(r, ()))
+
+    title_r, starts = None, {}
+    for r in range(1, _CONFIG_SEARCH_ROWS + 1):
+        found: dict[str, int] = {}
+        for j, v in enumerate(by_r.get(r, ())):
+            kind = _KIND_BY_TITLE.get(_norm_header(v))
+            if kind and kind not in found:
+                found[kind] = j
+        if len(found) > len(starts):
+            title_r, starts = r, found
+    if title_r is not None:
+        header_r = next((r for r in (title_r + 1, title_r + 2) if is_header_row(r)), title_r + 1)
+    else:
+        header_r = next((r for r in range(1, _CONFIG_SEARCH_ROWS + 1) if is_header_row(r)), None)
+        if header_r is not None:
+            value_cols = [j for j, v in enumerate(by_r[header_r]) if _norm_header(v) == "значение"]
+            starts = dict(zip(KINDS, value_cols))
+            warn(f"«{sheet}»: не найдены заголовки блоков («Статусы», «Типы», …) — блоки определены по "
+                 f"столбцам «Значение» строки {header_r} в порядке: "
+                 + ", ".join(KIND_TITLES[k] for k in starts))
+        else:
+            header_r = _CONFIG_HEADER_ROW
+            starts = dict(_FALLBACK_BLOCK_STARTS)
+            warn(f"«{sheet}»: не найдены заголовки блоков и столбцы «Значение» — "
+                 f"использованы стандартные позиции столбцов A, I, Q, Y, AG (данные со строки {header_r + 1})")
+    header_row = by_r.get(header_r, [])
     order = sorted(starts.items(), key=lambda kv: kv[1])
-    layout: dict[str, dict[str, int]] = {}
+    kinds: dict[str, dict[str, int]] = {}
     for idx, (kind, start) in enumerate(order):
         end = order[idx + 1][1] if idx + 1 < len(order) else start + _EXPORT_BLOCK_STRIDE
         roles: dict[str, int] = {}
@@ -641,14 +838,14 @@ def _config_layout(sheet: str, rows: list[tuple[int, list[Any]]],
             if role and role not in roles:
                 roles[role] = j
         roles.setdefault("value", start)
-        layout[kind] = roles
-    return layout
+        kinds[kind] = roles
+    return _ConfigLayout(header_r + 1, kinds)
 
 
-def _config_blocks(sheet: str, rows: list[tuple[int, list[Any]]], layout: dict[str, dict[str, int]],
+def _config_blocks(sheet: str, rows: list[tuple[int, list[Any]]], layout: _ConfigLayout,
                    warn: Callable[[str], None]) -> dict[str, _Block]:
     blocks: dict[str, _Block] = {}
-    for kind, roles in layout.items():
+    for kind, roles in layout.kinds.items():
         title = KIND_TITLES[kind]
 
         def cell(vals: list[Any], role: str, r: int) -> Any:
@@ -662,7 +859,7 @@ def _config_blocks(sheet: str, rows: list[tuple[int, list[Any]]], layout: dict[s
         listed: list[str] = []
         pending_order: list[dict] = []
         for r, vals in rows:
-            if r < _CONFIG_FIRST_ROW:
+            if r < layout.first_row:
                 continue
             lv = _to_text(cell(vals, "list", r))
             if lv is not None:
@@ -717,12 +914,12 @@ def _config_blocks(sheet: str, rows: list[tuple[int, list[Any]]], layout: dict[s
     return blocks
 
 
-def _config_texts(rows: list[tuple[int, list[Any]]], roles: dict[str, int]) -> set[str]:
+def _config_texts(rows: list[tuple[int, list[Any]]], roles: dict[str, int], first_row: int) -> set[str]:
     """Plain (non-formula) texts of the «Значение» and «► список» columns — used before the
     formula pass, only to recognise person sheets by name."""
     out: set[str] = set()
     for r, vals in rows:
-        if r < _CONFIG_FIRST_ROW:
+        if r < first_row:
             continue
         for role in ("value", "list"):
             j = roles.get(role)
@@ -823,44 +1020,74 @@ def _row_has_content(norm: dict[str, Any]) -> list[str]:
 
 # ─── public: parse ───────────────────────────────────────────────────────────
 
-def parse_workbook(src: str | Path | bytes | BinaryIO, *, tz: str = "Europe/Moscow") -> ImportResult:
-    """Parse the Google-Sheets export (or a ``build_workbook`` file). See module docstring."""
-    zi = _zone(tz)
-    warnings: list[str] = []
-    warn = warnings.append
-    open_wb = _make_opener(src)
+@dataclass
+class _Book:
+    """What the reading phase found in the workbook."""
+    backlog: _Table
+    config_name: str | None
+    config_rows: list[tuple[int, list[Any]]]
+    layout: _ConfigLayout | None
+    person_tables: list[tuple[str, _Table]]
+    ignored: list[str]
+
+
+# errors of a damaged file that openpyxl / zipfile raise while streaming sheet XML
+_CORRUPT_ERRORS = (SyntaxError, zipfile.BadZipFile, zlib.error, EOFError, KeyError, IndexError, ValueError,
+                   OverflowError)
+
+
+def _person_marker(ws: Any) -> str | None:
+    """Person named by an «Исполнитель: X» cell in row 1 (Google person sheets and our export)."""
+    for v in (_head_rows(ws, 1) or [[]])[0]:
+        m = _PERSON_TITLE_RE.match(v) if isinstance(v, str) else None
+        if m and m.group(1).strip():
+            return m.group(1).strip()
+    return None
+
+
+def _may_be_person_sheet(name: str) -> bool:
+    n = name.strip()
+    return n.casefold() not in _NOT_PERSON_SHEETS and _sheet_key(n) == n.casefold()   # no «⚙»/«▸» prefix
+
+
+def _read_book(open_wb: Callable[[bool], Any], warn: Callable[[str], None]) -> _Book:
     wb = open_wb(False)
     try:
         names = list(wb.sheetnames)
+        grid = {ws.title: ws for ws in wb.worksheets}     # chart sheets have no cells
+        markers = {n: p for n, ws in grid.items() if (p := _person_marker(ws)) is not None}
         # ── locate sheets
-        backlog_name = next((n for n in names if n.strip().casefold() == BACKLOG_SHEET.casefold()), None)
+        backlog_name = next((n for n in grid if n.strip().casefold() == BACKLOG_SHEET.casefold()), None)
         backlog: _Table | None = None
         if backlog_name is not None:
-            backlog = _read_table(wb[backlog_name], ("id", "title"), warn)
+            backlog = _read_table(grid[backlog_name], ("id", "title"), warn)
         else:
-            scored = [(_backlog_score(wb[n]), -i, n) for i, n in enumerate(names)]
+            scored = [(_backlog_score(ws), -i, n) for i, (n, ws) in enumerate(grid.items())]
             best = max(scored, default=(0, 0, None))
             if best[0] > 0:
                 backlog_name = best[2]
-                backlog = _read_table(wb[backlog_name], ("id", "title", "owner"), warn)
+                backlog = _read_table(grid[backlog_name], ("id", "title", "owner"), warn)
                 warn(f"Лист «{BACKLOG_SHEET}» не найден — задачи прочитаны с листа «{backlog_name}»")
         if backlog is None:
             raise XlsxImportError(f"Не найден лист «{BACKLOG_SHEET}» с заголовками «ID» и «Задача»")
 
-        config_name = next((n for n in names if _sheet_key(n) == "конфиг"), None) \
-            or next((n for n in names if _sheet_key(n) == DICTS_SHEET.casefold()), None)
+        def config_candidate(key: str) -> str | None:
+            return next((n for n in grid if n != backlog_name and n not in markers and _sheet_key(n) == key), None)
+
+        config_name = config_candidate("конфиг") or config_candidate(DICTS_SHEET.casefold())
         config_rows: list[tuple[int, list[Any]]] = []
-        layout: dict[str, dict[str, int]] = {}
+        layout: _ConfigLayout | None = None
         if config_name is not None:
-            config_rows = _scan(wb[config_name], min_row=1, max_col=_CONFIG_MAX_COL, key_cols=None)
+            config_rows = _scan(grid[config_name], min_row=1, max_col=_CONFIG_MAX_COL, key_cols=None, warn=warn)
             layout = _config_layout(config_name, config_rows, warn)
         else:
-            warn(f"Лист «{CONFIG_SHEET}» не найден — справочники собраны из значений задач")
+            warn(f"Лист «{CONFIG_SHEET}» не найден — справочники собраны из значений задач "
+                 "(цвета и порядок — по умолчанию)")
 
-        # ── person sheet candidates: known persons + raw owners in the backlog
+        # ── person sheets: an «Исполнитель: X» cell in row 1 first, else the sheet name of a known person
         person_names: set[str] = set()
-        if "person" in layout:
-            person_names |= _config_texts(config_rows, layout["person"])
+        if layout is not None and "person" in layout.kinds:
+            person_names |= _config_texts(config_rows, layout.kinds["person"], layout.first_row)
         for _, vals in backlog.rows:
             o = backlog.get(vals, "owner")
             if isinstance(o, str) and o.strip():
@@ -870,18 +1097,14 @@ def parse_workbook(src: str | Path | bytes | BinaryIO, *, tz: str = "Europe/Mosc
         for n in names:
             if n in (backlog_name, config_name):
                 continue
-            ws = wb[n]
-            person = n.strip() if n.strip() in person_names else None
-            if person is None:
-                for v in (_head_rows(ws, 1) or [[]])[0]:
-                    m = _PERSON_TITLE_RE.match(v) if isinstance(v, str) else None
-                    if m and m.group(1).strip():
-                        person = m.group(1).strip()
-                        break
-            if person is None:
+            ws = grid.get(n)
+            person = markers.get(n)
+            if person is None and ws is not None and n.strip() in person_names and _may_be_person_sheet(n):
+                person = n.strip()
+            if person is None or ws is None:
                 ignored.append(n)
                 continue
-            t = _read_table(ws, ("id", "title"), None)
+            t = _read_table(ws, ("id", "title"), warn, dup_warn=False)
             if t is None:
                 warn(f"Лист «{n}» похож на личный лист «{person}», но в нём нет заголовков «ID» и «Задача» — пропущен")
                 ignored.append(n)
@@ -890,15 +1113,37 @@ def parse_workbook(src: str | Path | bytes | BinaryIO, *, tz: str = "Europe/Mosc
 
         # ── formulas without embedded values → one data_only pass for exactly those cells
         tables = [(backlog.sheet, backlog.rows, backlog.relevant)]
-        if config_name is not None:
-            tables.append((config_name, config_rows, {j for roles in layout.values() for j in roles.values()}))
+        if config_name is not None and layout is not None:
+            tables.append((config_name, config_rows, {j for roles in layout.kinds.values() for j in roles.values()}))
         tables += [(t.sheet, t.rows, t.relevant) for _, t in person_tables]
         _fill_formula_cache(open_wb, tables)
     finally:
         wb.close()
+    return _Book(backlog, config_name, config_rows, layout, person_tables, ignored)
 
-    blocks = _config_blocks(config_name, config_rows, layout, warn) if config_name is not None else {}
-    dindex = _DictIndex(blocks)
+
+def parse_workbook(src: str | Path | bytes | BinaryIO, *, tz: str = "Europe/Moscow") -> ImportResult:
+    """Parse the Google-Sheets export (or a ``build_workbook`` file). See module docstring."""
+    zi = _zone(tz)
+    warnings: list[str] = []
+    warn = warnings.append
+    open_wb = _make_opener(src)
+    try:
+        book = _read_book(open_wb, warn)
+    except XlsxImportError:
+        raise
+    except _CORRUPT_ERRORS as e:
+        raise XlsxImportError(f"Файл Excel повреждён — не удалось прочитать содержимое листов: "
+                              f"{_quote(f'{type(e).__name__}: {e}', 200)}") from e
+    backlog, config_name, config_rows = book.backlog, book.config_name, book.config_rows
+    person_tables, ignored = book.person_tables, book.ignored
+
+    if config_name is not None and book.layout is not None:
+        blocks = _config_blocks(config_name, config_rows, book.layout, warn)
+        dindex = _DictIndex(blocks)
+    else:
+        blocks = {}
+        dindex = _DictIndex(_default_blocks())      # canonicalize «done» → «Done» etc. against the defaults
     missing_cols = [FIELD_LABELS[k] for k in ("stream", "type", "status", "owner", "priority", "start_date",
                                                "end_date", "deadline", "archived")
                     if k not in backlog.cols]
@@ -914,10 +1159,10 @@ def parse_workbook(src: str | Path | bytes | BinaryIO, *, tz: str = "Europe/Mosc
         where = f"«{backlog.sheet}», строка {r}"
         norm = _norm_fields(backlog, vals, where, dindex, None, None)
         raw_id = _unwrap(backlog.get(vals, "id"), "id", where, None)
-        tid, num, normalized = _parse_id(raw_id)
+        tid, num, how = _parse_id(raw_id)
         if norm["title"] is not None and num is not None:
             max_num = max(max_num, num)
-        parsed.append({"row": r, "raw_id": raw_id, "id": tid, "num": num, "normalized": normalized,
+        parsed.append({"row": r, "raw_id": raw_id, "id": tid, "num": num, "how": how,
                        "norm": norm, "vals": vals})
 
     # pass 2 (in row order, with warnings): skip / assign ids / build task dicts
@@ -946,7 +1191,10 @@ def parse_workbook(src: str | Path | bytes | BinaryIO, *, tz: str = "Europe/Mosc
         rank += 1
         if tid is None:
             new_id = f"T-{next_num}"
-            if p["raw_id"] is not None and _to_text(p["raw_id"]):
+            if p["how"] == "big":
+                warn(f"{where}: в ID «{_quote(p['raw_id'], 30)}» у задачи «{_quote(title)}» слишком большой номер "
+                     f"(больше {TASK_NUM_MAX}) — присвоен {new_id}")
+            elif p["how"] == "bad":
                 warn(f"{where}: ID «{_quote(p['raw_id'], 20)}» не распознан у задачи «{_quote(title)}» — присвоен {new_id}")
             else:
                 warn(f"{where}: у задачи «{_quote(title)}» нет ID — присвоен {new_id}")
@@ -964,13 +1212,12 @@ def parse_workbook(src: str | Path | bytes | BinaryIO, *, tz: str = "Europe/Mosc
             next_num += 1
             duplicates += 1
         else:
-            if p["normalized"]:
+            if p["how"] == "normalized":
                 warn(f"{where}: ID «{_quote(p['raw_id'], 20)}» записан нестандартно — прочитан как {tid}")
             orig_num = num
         # field-level warnings (bad dates, TRUE in a text column, truncation…) now that the row is a task
         norm = _norm_fields(backlog, p["vals"], f"{where}, {tid}", dindex, warn, canon_log)
-        created = _parse_ts(_unwrap(backlog.get(p["vals"], "created_ts"), "created_ts", where, None), zi) \
-            or _parse_ts(_unwrap(backlog.get(p["vals"], "created_date"), "created_date", where, None), zi)
+        created = _created_at(backlog, p["vals"], f"{where}, {tid}", zi, warn)
         task = {
             "id": tid, "num": num,
             "title": title, "stream": norm["stream"], "jira": norm["jira"], "type": norm["type"],
@@ -1026,6 +1273,32 @@ def parse_workbook(src: str | Path | bytes | BinaryIO, *, tz: str = "Europe/Mosc
     return ImportResult(tasks=tasks, dicts=dicts, warnings=warnings, drift=drift, summary=summary)
 
 
+def _created_at(table: _Table, vals: list[Any], where: str, zi: ZoneInfo,
+                warn: Callable[[str], None]) -> datetime | None:
+    """created_at from the timestamp «Создана» column, else the date one; unreadable values are reported."""
+    bad: list[Any] = []
+    for key in ("created_ts", "created_date"):
+        raw = _unwrap(table.get(vals, key), key, where, None)
+        dt = _parse_ts(raw, zi)
+        if dt is not None:
+            if bad:
+                warn(f"{where}: «Создана» «{_quote(bad[0], 30)}» не распознана — взято значение соседнего "
+                     "столбца «Создана»")
+            return dt
+        if not _blank(raw):
+            bad.append(raw)
+    if bad:
+        warn(f"{where}: «Создана» ({', '.join('«' + _quote(b, 30) + '»' for b in bad)}) не распознана — "
+             "дата создания = время импорта")
+    return None
+
+
+def _default_blocks() -> dict[str, _Block]:
+    return {kind: _Block(kind, [{"kind": kind, "value": v, "color": c, "sort_order": i, "active": True,
+                                 "final": f, "extra": {}} for i, (v, c, f) in enumerate(rows, start=1)], [])
+            for kind, rows in _DEFAULT_DICTS.items()}
+
+
 def _backlog_score(ws: Any) -> int:
     """How much a sheet looks like «Бэклог»: number of known headers in its header row
     (0 unless ID, Задача and Ответственный are all present)."""
@@ -1048,6 +1321,18 @@ def _merge_dicts(blocks: dict[str, _Block], tasks: list[dict], config_name: str 
     cfg = f"«{config_name}»" if config_name else "«⚙ Конфиг»"
     for kind in KINDS:
         blk = blocks.get(kind)
+        if config_name is None:
+            # no «⚙ Конфиг»: the values used by tasks; default ones first, with the default order/colors/final
+            defaults = {v: (c, f) for v, c, f in _DEFAULT_DICTS[kind]}
+            ordered = [v for v, _c, _f in _DEFAULT_DICTS[kind] if v in used[kind]]
+            ordered += [v for v in first_use[kind] if v not in defaults]
+            items = []
+            for i, v in enumerate(ordered, start=1):
+                color, final = defaults.get(v, (None, kind == "status" and _fold(v) in _FINAL_GUESS))
+                items.append({"kind": kind, "value": v, "color": color, "sort_order": i, "active": True,
+                              "final": final, "extra": {}})
+            out[kind] = items
+            continue
         items = [dict(it) for it in blk.items] if blk else []
         known = {it["value"] for it in items}
         top = max((it["sort_order"] for it in items), default=0.0)
@@ -1092,12 +1377,15 @@ def _drift(person_tables: list[tuple[str, _Table]], tasks: list[dict], occurrenc
             where = f"«{sheet}», строка {r}"
             norm = _norm_fields(table, vals, where, dindex, None, None)
             raw_id = _unwrap(table.get(vals, "id"), "id", where, None)
-            tid, num, _ = _parse_id(raw_id)
+            tid, num, how = _parse_id(raw_id)
             if tid is None:
                 content = _row_has_content(norm)
                 if norm["title"] is not None:
                     content = ["Задача «" + _quote(norm["title"]) + "»"] + content
-                if content:
+                if how in ("bad", "big"):
+                    warn(f"{where}: ID «{_quote(raw_id, 30)}» не распознан — строка не сопоставлена "
+                         f"с «{BACKLOG_SHEET}» и не импортирована")
+                elif content:
                     warn(f"{where}: есть данные ({', '.join(content)}), но нет ID — строка не сопоставлена "
                          f"с «{BACKLOG_SHEET}» и не импортирована")
                 continue
@@ -1194,7 +1482,7 @@ _TS_FMT = "DD.MM.YYYY HH:MM:SS"
 _COL_WIDTHS = {
     "id": 9, "stream": 20, "title": 60, "jira": 30, "type": 22, "status": 14, "owner": 16,
     "priority": 14, "start_date": 12, "end_date": 12, "deadline": 12, "when": 14, "depends_on": 18,
-    "progress": 30, "comment": 50, "archived": 8, "created_date": 12, "created_ts": 20,
+    "progress": 30, "comment": 50, "archived": 8, "created_date": 12, "created_ts": 20, "goto": 18,
 }
 _VALIDATION_HEADROOM = 500
 _INVALID_SHEET_CHARS = re.compile(r"[\[\]:*?/\\]")
@@ -1258,28 +1546,57 @@ def _local_naive(created_at: Any, zi: ZoneInfo) -> datetime | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(zi).replace(tzinfo=None)
+    try:
+        return dt.astimezone(zi).replace(tzinfo=None)
+    except (OverflowError, ValueError):   # year 1 / 9999 shifted out of range by the offset
+        return None
+
+
+def _sheet_value(v: date) -> date | str:
+    """Dates before 1900-03-01 have no usable Excel serial (Excel shows ####, 1899-12-30/31 come back
+    as a time): write them as ISO text, which the importer reads back."""
+    if isinstance(v, datetime):
+        return v if v.date() >= _EXCEL_MIN_DATE else v.isoformat(sep=" ", timespec="milliseconds")
+    return v if v >= _EXCEL_MIN_DATE else v.isoformat()
 
 
 def _safe_sheet_title(name: str, taken: set[str]) -> str:
-    base = _INVALID_SHEET_CHARS.sub("_", name).strip().strip("'") or "Исполнитель"
-    base = base[:31]
-    title, i = base, 2
-    while title.casefold() in taken:
+    """Excel-valid unique sheet title for a person: no []:*?/\\ or control characters, no apostrophe at
+    either end, at most 31 UTF-16 units, and never a service name (Бэклог, Статистика, Справочники,
+    Конфиг) — the importer looks those up by name."""
+    base = _SHEET_TITLE_JUNK_RE.sub(" ", name)
+    base = _INVALID_SHEET_CHARS.sub("_", base)
+    base = re.sub(r"\s+", " ", base).strip(" '") or "Исполнитель"
+
+    def fit(s: str, n: int) -> str:
+        while len(s.encode("utf-16-le", "surrogatepass")) > 2 * n:
+            s = s[:-1]
+        return s.rstrip(" '") or "Исполнитель"[:n]
+
+    title, i = fit(base, 31), 2
+    while title.casefold() in taken or _sheet_key(title) in _RESERVED_SHEET_KEYS:
         suffix = f" ({i})"
-        title = base[: 31 - len(suffix)] + suffix
+        title = fit(base, 31 - len(suffix)) + suffix
         i += 1
     taken.add(title.casefold())
     return title
 
 
+def _sheet_ref(title: str) -> str:
+    return "'" + title.replace("'", "''") + "'"
+
+
+def _clean(s: str) -> str:
+    return _XML_ILLEGAL_RE.sub("", s)
+
+
 def _put(ws: Any, row: int, col: int, v: Any) -> Any:
     """Write a value; strings are always stored as TEXT (a task titled '=1+1' must not become a
-    formula — also defuses formula injection) and stripped of XML-illegal control characters."""
+    formula — also defuses formula injection) and stripped of characters XML cannot carry
+    (C0 controls, lone surrogates, U+FFFE/U+FFFF) — one such character would corrupt the whole file."""
     if isinstance(v, str):
-        v = ILLEGAL_CHARACTERS_RE.sub("", v)
         c = ws.cell(row=row, column=col)
-        c.value = v
+        c.value = _clean(v)
         if c.data_type == "f":
             c.data_type = "s"
         return c
@@ -1288,8 +1605,9 @@ def _put(ws: Any, row: int, col: int, v: Any) -> Any:
 
 def _write_task_table(ws: Any, columns: tuple[tuple[str, str], ...], tasks: list[dict], header_row: int,
                       today: date, zi: ZoneInfo, colors: dict[str, dict[str, str | None]],
-                      finals: set[str]) -> int:
-    """Header + rows. Returns the last written row."""
+                      finals: set[str], links: dict[str, str] | None = None) -> int:
+    """Header + rows. Returns the last written row. `links`: owner → title of their sheet («Перейти»)."""
+    links = links or {}
     for j, (key, header) in enumerate(columns, start=1):
         c = ws.cell(row=header_row, column=j, value=header)
         c.font = _HEADER_FONT
@@ -1307,27 +1625,30 @@ def _write_task_table(ws: Any, columns: tuple[tuple[str, str], ...], tasks: list
         status = t.get("status")
         deadline = _as_date(t.get("deadline"))
         overdue = (deadline is not None and deadline < today and status not in finals and not archived)
+        owner = t.get("owner") if isinstance(t.get("owner"), str) else None
         for j, (key, _h) in enumerate(columns, start=1):
             if key == "when":
                 v: Any = when_text(t.get("deadline"), today)
             elif key in DATE_FIELDS:
-                v = _as_date(t.get(key))
+                d = _as_date(t.get(key))
+                v = None if d is None else _sheet_value(d)
             elif key == "archived":
                 v = archived
             elif key == "created_date":
-                v = created_local.date() if created_local else None
+                v = _sheet_value(created_local.date()) if created_local else None
             elif key == "created_ts":
-                v = created_local
+                v = _sheet_value(created_local) if created_local else None
+            elif key == "goto":
+                # like the source sheet: «→ Имя» linking to the person's sheet, the bare name without one
+                v = (f"→ {owner}" if owner in links else owner) if owner else None
             else:
                 v = t.get(key)
                 if isinstance(v, bool) or (v is not None and not isinstance(v, (str, int, float))):
                     v = _to_text(v)
             c = _put(ws, r, j, v)
             c.alignment = wrap_align if key == "title" else top_align
-            if key in DATE_FIELDS or key == "created_date":
-                c.number_format = _DATE_FMT
-            elif key == "created_ts":
-                c.number_format = _TS_FMT
+            if isinstance(v, date):
+                c.number_format = _TS_FMT if key == "created_ts" else _DATE_FMT
             if key in ("status", "stream") and v:
                 kind = DICT_FIELD_KIND[key]
                 col = colors.get(kind, {}).get(v)
@@ -1336,8 +1657,12 @@ def _write_task_table(ws: Any, columns: tuple[tuple[str, str], ...], tasks: list
                     c.fill = f
                     if not archived:
                         c.font = Font(color=_text_color_for(col))  # type: ignore[arg-type]
-            if key == "jira" and isinstance(v, str) and _URL_RE.match(v):
-                c.hyperlink = v
+            if key == "jira" and isinstance(c.value, str) and _URL_RE.match(c.value):
+                c.hyperlink = c.value          # the cleaned text: the target goes into the rels XML part
+                c.font = _LINK_FONT
+            if key == "goto" and owner in links:
+                c.hyperlink = Hyperlink(ref=c.coordinate, location=f"{_sheet_ref(links[owner])}!A1",
+                                        display=c.value)
                 c.font = _LINK_FONT
             if archived:
                 c.font = _ARCHIVED_FONT
@@ -1562,7 +1887,9 @@ def _write_dicts(ws: Any, dicts: dict[str, list[dict]], tasks: list[dict]) -> di
                 except ValueError:
                     extra = {}
             if isinstance(extra, dict) and extra:
-                ws.cell(row=r, column=start + 7, value=json.dumps(extra, ensure_ascii=False, sort_keys=True))
+                text = json.dumps(extra, ensure_ascii=False, sort_keys=True, default=str)
+                # JSON escapes C0 controls itself; escape what XML cannot carry too (lossless, unlike _clean)
+                _put(ws, r, start + 7, _XML_ILLEGAL_RE.sub(lambda m: "\\u%04x" % ord(m.group()), text))
         active = [str(it["value"]) for it in items if it.get("active", True)]
         for i, v in enumerate(active):
             _put(ws, _CONFIG_FIRST_ROW + i, start + 6, v)
@@ -1597,23 +1924,28 @@ def build_workbook(tasks: list[dict], dicts: dict[str, list[dict]], *, today: da
     ws_dicts = wb.create_sheet(DICTS_SHEET)
     list_ranges = _write_dicts(ws_dicts, dicts, backlog_tasks)
 
-    last = _write_task_table(ws, BACKLOG_COLUMNS, backlog_tasks, 1, today, zi, colors, finals)
-    ws.freeze_panes = "D2"
-    ws.auto_filter.ref = f"A1:{get_column_letter(len(BACKLOG_COLUMNS))}{max(last, 2)}"
-    _add_validations(ws, BACKLOG_COLUMNS, 2, last, list_ranges)
-    ws.sheet_view.zoomScale = 100
-
-    # per-person sheets: active persons that own at least one non-archived task
+    # per-person sheets: active persons that own at least one non-archived task (titles are needed
+    # first: «Перейти» on «Бэклог» links to them)
+    person_sheets: list[tuple[str, str, list[dict]]] = []
     for it in _sorted_items(dicts, "person"):
         if not it.get("active", True):
             continue
         name = str(it["value"])
         own = [t for t in tasks if t.get("owner") == name and not t.get("archived")]
-        if not own:
-            continue
-        pws = wb.create_sheet(_safe_sheet_title(name, taken), index=len(wb.sheetnames) - 1)
+        if own and name not in {p for p, _, _ in person_sheets}:
+            person_sheets.append((name, _safe_sheet_title(name, taken), own))
+
+    last = _write_task_table(ws, BACKLOG_COLUMNS, backlog_tasks, 1, today, zi, colors, finals,
+                             {name: title for name, title, _ in person_sheets})
+    ws.freeze_panes = "D2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(BACKLOG_COLUMNS))}{max(last, 2)}"
+    _add_validations(ws, BACKLOG_COLUMNS, 2, last, list_ranges)
+    ws.sheet_view.zoomScale = 100
+
+    for name, title, own in person_sheets:
+        pws = wb.create_sheet(title, index=len(wb.sheetnames) - 1)
         a1 = pws.cell(row=1, column=1, value="← Бэклог")
-        a1.hyperlink = Hyperlink(ref="A1", location=f"'{BACKLOG_SHEET}'!A1", display="← Бэклог")
+        a1.hyperlink = Hyperlink(ref="A1", location=f"{_sheet_ref(BACKLOG_SHEET)}!A1", display="← Бэклог")
         a1.font = _LINK_FONT
         b1 = _put(pws, 1, 2, f"Исполнитель: {name}")
         b1.font = _TITLE_FONT

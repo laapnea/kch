@@ -6,6 +6,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
+import re
 import signal
 import threading
 import uuid
@@ -132,6 +134,52 @@ async def read_body(request: Request, limit: int) -> bytes:
     return b"".join(chunks)
 
 
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _finite_float(text: str) -> float:
+    f = float(text)
+    if not math.isfinite(f):  # 1e400 → inf
+        raise ValueError("number out of range")
+    return f
+
+
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _has_lone_surrogate(obj: Any) -> bool:
+    """True if any string (key or value) holds an unpaired UTF-16 surrogate
+    ("\\ud800" escapes are valid JSON but cannot be encoded as UTF-8: they would
+    crash every response / SSE frame that carries them). Iterative walk."""
+    stack = [obj]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, str):
+            if _SURROGATE_RE.search(o):
+                return True
+        elif isinstance(o, dict):
+            for k, v in o.items():
+                if isinstance(k, str) and _SURROGATE_RE.search(k):
+                    return True
+                stack.append(v)
+        elif isinstance(o, list):
+            stack.extend(o)
+    return False
+
+
+def parse_json(body: bytes) -> Any:
+    """Strict JSON: no NaN/Infinity (literal or overflowing), no lone
+    surrogates, bounded nesting. Any violation → 400 malformed."""
+    try:
+        obj = json.loads(body, parse_constant=_reject_constant, parse_float=_finite_float)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        raise malformed("Некорректный JSON") from None
+    if _has_lone_surrogate(obj):
+        raise malformed("Некорректный JSON: недопустимые символы (одиночные суррогаты UTF-16)")
+    return obj
+
+
 async def json_body(request: Request, *, allow_empty: bool = False) -> Any:
     """POST body: Content-Type must be application/json (CSRF defense —
     cross-site forms cannot send it without a CORS preflight)."""
@@ -142,10 +190,10 @@ async def json_body(request: Request, *, allow_empty: bool = False) -> Any:
         if allow_empty:
             return None
         raise malformed("Пустое тело запроса")
-    try:
-        return json.loads(body)
-    except (ValueError, UnicodeDecodeError):
-        raise malformed("Некорректный JSON") from None
+    return parse_json(body)
+
+
+INT_PARAM_MAX = 2**53
 
 
 def _parse_int(value: str | None, name: str, *, default: int | None = None,
@@ -153,12 +201,29 @@ def _parse_int(value: str | None, name: str, *, default: int | None = None,
     if value is None or value == "":
         return default
     try:
-        n = int(value)
+        n = int(value) if len(value) <= 20 else None
     except ValueError:
-        raise malformed(f"Параметр {name} должен быть целым числом") from None
+        n = None
+    if n is None:
+        raise malformed(f"Параметр {name} должен быть целым числом")
     if n < minimum:
         raise malformed(f"Параметр {name} должен быть ≥ {minimum}")
-    return n
+    return min(n, INT_PARAM_MAX)  # SQLite integers are 64-bit
+
+
+def _parse_resume(value: str | None) -> int | None:
+    """SSE resume point: a non-negative integer, else None."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value.isascii() or not value.isdigit() or len(value) > 20:
+        return None
+    return int(value)
+
+
+def _valid_client_token(value: Any) -> bool:
+    """client_id / viewing: 1..64 printable characters (no controls, no surrogates)."""
+    return isinstance(value, str) and 0 < len(value) <= 64 and value.isprintable()
 
 
 def build_xlsx(xlsx_io: Any, tasks: list[dict], dicts: dict, *, today: Any, include_archived: bool,
@@ -175,14 +240,17 @@ def build_xlsx(xlsx_io: Any, tasks: list[dict], dicts: dict, *, today: Any, incl
     return xlsx_io.build_workbook(tasks, dicts, **kwargs)
 
 
-def _sse(event: str | None = None, data: str | None = None, id: int | None = None) -> str:
+def _sse(event: str | None = None, data: str | None = None, id: int | None = None) -> bytes:
+    """One SSE frame, already UTF-8 encoded: an encoding problem then happens
+    inside our generator (whose finally unsubscribes) and never inside
+    Starlette's send loop; errors="replace" makes it impossible anyway."""
     parts = []
     if id is not None:
         parts.append(f"id: {id}")
     if event is not None:
         parts.append(f"event: {event}")
     parts.append(f"data: {data if data is not None else '{}'}")
-    return "\n".join(parts) + "\n\n"
+    return ("\n".join(parts) + "\n\n").encode("utf-8", "replace")
 
 
 def _install_signal_hook(on_signal: Callable[[], None]) -> Callable[[], None]:
@@ -282,6 +350,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse({"ok": False, "error": code, "message": str(exc.detail), "details": {}},
                             status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
+    @app.exception_handler(Exception)
+    async def _internal_error(request: Request, exc: Exception) -> JSONResponse:
+        # Runs in Starlette's ServerErrorMiddleware, i.e. OUTSIDE our security
+        # middleware: add its headers here. (The exception is still logged.)
+        headers = {k.decode(): v.decode() for k, v in SECURITY_HEADERS}
+        headers["Cache-Control"] = "no-store"
+        return JSONResponse(CommandError(500, "internal", "Внутренняя ошибка сервера").body(),
+                            status_code=500, headers=headers)
+
     def user(request: Request) -> Identity:
         return auth.resolve(request)
 
@@ -311,6 +388,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         body = await json_body(request)
         if not isinstance(body, dict):
             raise malformed("Ожидается объект {name, password}")
+        if not auth.cookie_login:
+            # SSO mode without a team password: the proxy's header is the only
+            # identity; a password-less cookie would let anyone pick any name.
+            raise CommandError(403, "forbidden", "Вход выполняется через корпоративный SSO")
         name = body.get("name")
         item = people.get_active(name.strip()) if isinstance(name, str) else None
         if item is None or not auth.check_password(body.get("password")):
@@ -379,34 +460,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/stream")
     async def stream(request: Request) -> StreamingResponse:
         ident = user(request)
-        raw = request.headers.get("last-event-id")
-        if raw is None or not raw.strip():
-            raw = request.query_params.get("since")
-        try:
-            since = int(raw) if raw not in (None, "") else None
-        except ValueError:
-            since = None
-        if since is not None and since < 0:
-            since = None
+        # Resume point: Last-Event-ID (sent by the browser on reconnect) wins,
+        # else ?since. A resume point that is present but unparseable must not
+        # silently become "live from now" (that would skip events): the first
+        # valid candidate is used, and if none is valid the client gets resync.
+        since: int | None = None
+        garbage = False
+        for raw in (request.headers.get("last-event-id"), request.query_params.get("since")):
+            if raw is None or not raw.strip():
+                continue
+            since = _parse_resume(raw)
+            if since is not None:
+                break
+            garbage = True
         cid = request.query_params.get("client_id") or ""
-        cid = cid if 0 < len(cid) <= 64 and cid.isprintable() else uuid.uuid4().hex
+        cid = cid if _valid_client_token(cid) else uuid.uuid4().hex
         return StreamingResponse(
-            _sse_stream(ident.name, cid, since),
+            _sse_stream(ident.name, cid, since, force_resync=since is None and garbage),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    async def _sse_stream(name: str, client_id: str, since: int | None):
+    async def _sse_stream(name: str, client_id: str, since: int | None, *, force_resync: bool = False):
         sub = hub.subscribe(name, client_id)  # FIRST — nothing published from now on is missed
         try:
             def read_max() -> int:
                 with db.read_conn(db_path()) as conn:
                     return db.max_seq(conn)
             current = await asyncio.to_thread(read_max)
-            yield (f"retry: {SSE_RETRY_MS}\n" + _sse("hello", db.dumps(
+            yield (f"retry: {SSE_RETRY_MS}\n".encode() + _sse("hello", db.dumps(
                 {"seq": current, "server_time": domain.now_iso(), "client_id": client_id})))
             last_presence = hub.presence_json
             yield _sse("presence", last_presence)
+            if force_resync:
+                yield _sse("resync", "{}")
+                return
             last = current if since is None else since
             if since is not None:
                 if since > current or current - since > REPLAY_LIMIT:
@@ -427,7 +515,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 try:
                     kind, seq, data = await asyncio.wait_for(sub.queue.get(), timeout=SSE_PING_INTERVAL)
                 except TimeoutError:
-                    yield ": ping\n\n"
+                    yield b": ping\n\n"
                     continue
                 if kind == TX:
                     if seq is not None and seq <= last:
@@ -454,9 +542,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise malformed("Ожидается объект {client_id, viewing}")
         cid = body.get("client_id")
         viewing = body.get("viewing")
-        if not isinstance(cid, str) or not cid or len(cid) > 64:
-            raise malformed("client_id обязателен (до 64 символов)")
-        if viewing is not None and (not isinstance(viewing, str) or len(viewing) > 64):
+        if not _valid_client_token(cid):
+            raise malformed("client_id обязателен (до 64 печатных символов)")
+        if viewing not in (None, "") and not _valid_client_token(viewing):
             raise malformed("viewing — id задачи или null")
         if body.get("leave") is True:
             hub.leave(ident.name, cid)
@@ -561,3 +649,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return FileResponse(target, media_type=media, headers=headers, stat_result=st)
 
     return app
+
+
+def __getattr__(name: str) -> Any:
+    """`uvicorn kch_tracker.api:app` support (PEP 562): the default app is built
+    on first access only, so importing this module never reads settings or
+    creates files. `uvicorn --factory kch_tracker.api:create_app` works too."""
+    if name == "app":
+        app = create_app()
+        globals()["app"] = app
+        return app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

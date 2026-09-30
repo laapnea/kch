@@ -77,6 +77,24 @@ DEPS_RE = re.compile(r"\bT-\d+\b")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
+# Largest task number accepted from an import (ids beyond it get a new id).
+TASK_NUM_MAX = 999_999_999
+TASK_ID_MAX = 64
+# Integers in `extra` must survive a round trip through JS numbers.
+SAFE_INT_MAX = 2**53 - 1
+
+# Characters removed from every stored text: C0 controls except \t and \n,
+# DEL, C1 controls, lone surrogates and the XML non-characters U+FFFE/U+FFFF.
+# openpyxl drops most of them on export (and XML cannot carry them at all), so
+# keeping them would break the Excel round trip; they are never meaningful.
+_CTRL_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff￾￿]")
+
+
+def clean_text(value: str) -> str:
+    """CRLF / CR → LF, drop control characters (see _CTRL_RE)."""
+    value = value.replace("\r\n", "\n").replace("\r", "\n")
+    return _CTRL_RE.sub("", value)
+
 # ─── command types ───────────────────────────────────────────────────────────
 
 COMMAND_TYPES: tuple[str, ...] = (
@@ -186,10 +204,10 @@ def task_num_from_id(task_id: str | None) -> int | None:
     if not task_id:
         return None
     m = TASK_ID_RE.match(task_id.strip())
-    if m:
-        return int(m.group(1))
-    digits = re.findall(r"\d+", task_id)
-    return int(digits[-1]) if digits else None
+    digits = [m.group(1)] if m else re.findall(r"\d+", task_id)
+    if not digits or len(digits[-1]) > 18:  # also avoids int()'s 4300-digit ValueError
+        return None
+    return int(digits[-1])
 
 
 def parse_deps(text: str | None) -> list[str]:
@@ -225,7 +243,7 @@ def _norm_text(value: Any) -> str | None:
         value = str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
     if not isinstance(value, str):
         raise _Invalid("Ожидается текст")
-    value = value.replace("\r\n", "\n").strip()
+    value = clean_text(value).strip()
     return value or None
 
 
@@ -269,7 +287,10 @@ def _norm_bool(value: Any) -> bool:
 def _norm_rank(value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise _Invalid("Порядок должен быть числом")
-    f = float(value)
+    try:
+        f = float(value)
+    except OverflowError:  # int beyond the float range, e.g. 10**400
+        raise _Invalid("Порядок должен быть конечным числом") from None
     if not math.isfinite(f):
         raise _Invalid("Порядок должен быть конечным числом")
     return f
@@ -351,9 +372,9 @@ def check_dict_values(values: Mapping[str, Any], existing: Mapping[str, set[str]
 
 
 def normalize_dict_value(value: Any, field: str = "value") -> str:
-    if not isinstance(value, str) or not value.strip():
+    v = clean_text(value).strip() if isinstance(value, str) else ""
+    if not v:
         raise ValidationError({field: "Значение не может быть пустым"})
-    v = value.strip()
     if len(v) > DICT_VALUE_MAX:
         raise ValidationError({field: f"Не длиннее {DICT_VALUE_MAX} символов"})
     return v
@@ -373,26 +394,86 @@ def normalize_color(value: Any) -> str | None:
     return value.strip().upper()
 
 
+EXTRA_KEYS_MAX = 32
+EXTRA_VALUE_MAX = 500
+
+
+def _norm_extra_value(key: str, value: Any) -> Any:
+    """One `extra` value: null (= delete), text, bool, finite number. Raises ValidationError."""
+    if key == "era" and value is not None and value not in ERA_IDS:
+        raise ValidationError({"extra.era": "Неизвестная эра"})
+    if key == "login" and value is not None:
+        if not isinstance(value, str):
+            raise ValidationError({"extra.login": "Ожидается текст"})
+        value = clean_text(value).strip() or None
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        value = clean_text(value)
+        if len(value) > EXTRA_VALUE_MAX:
+            raise ValidationError({f"extra.{key}": "Слишком длинное значение"})
+        return value
+    if isinstance(value, int):
+        if abs(value) > SAFE_INT_MAX:
+            raise ValidationError({f"extra.{key}": "Слишком большое число"})
+        return value
+    if isinstance(value, float):
+        # NaN/Infinity are not JSON: they would poison every response carrying the item
+        if not math.isfinite(value):
+            raise ValidationError({f"extra.{key}": "Число должно быть конечным"})
+        return value
+    raise ValidationError({"extra": "Значения extra — только простые типы"})
+
+
+def _norm_extra_key(key: Any) -> str:
+    if not isinstance(key, str) or not key or len(key) > 64 or _CTRL_RE.search(key):
+        raise ValidationError({"extra": "Некорректный ключ"})
+    return key
+
+
 def normalize_extra_patch(kind: str, extra: Any) -> dict[str, Any]:
     """Validate an `extra` patch (shallow merge; None value = delete key)."""
     if not isinstance(extra, dict):
         raise ValidationError({"extra": "Ожидается объект"})
+    if len(extra) > EXTRA_KEYS_MAX:
+        raise ValidationError({"extra": f"Не больше {EXTRA_KEYS_MAX} ключей"})
     out: dict[str, Any] = {}
     for key, value in extra.items():
-        if not isinstance(key, str) or not key or len(key) > 64:
-            raise ValidationError({"extra": "Некорректный ключ"})
-        if key == "era" and value is not None and value not in ERA_IDS:
-            raise ValidationError({"extra.era": "Неизвестная эра"})
-        if key == "login" and value is not None:
-            if not isinstance(value, str):
-                raise ValidationError({"extra.login": "Ожидается текст"})
-            value = value.strip() or None
-        if value is not None and not isinstance(value, (str, int, float, bool)):
-            raise ValidationError({"extra": "Значения extra — только простые типы"})
-        if isinstance(value, str) and len(value) > 500:
-            raise ValidationError({"extra": "Слишком длинное значение"})
-        out[key] = value
+        out[_norm_extra_key(key)] = _norm_extra_value(key, value)
     return out
+
+
+def sanitize_extra(extra: Any) -> tuple[dict[str, Any], list[str]]:
+    """Lenient `extra` for imports: keep the valid keys, report the dropped ones.
+
+    Returns (clean extra without null values, dropped keys)."""
+    if not isinstance(extra, Mapping):
+        return {}, ([] if extra in (None, "", {}) else ["extra"])
+    out: dict[str, Any] = {}
+    dropped: list[str] = []
+    for key, value in extra.items():
+        if len(out) >= EXTRA_KEYS_MAX:
+            dropped.append(str(key)[:64])
+            continue
+        try:
+            k = _norm_extra_key(key)
+            v = _norm_extra_value(k, value)
+        except ValidationError:
+            dropped.append(str(key)[:64])
+            continue
+        if v is not None:
+            out[k] = v
+    return out, dropped
+
+
+def loose_bool(value: Any, default: bool) -> bool:
+    """Lenient bool for imports: real bools, 0/1, «да/нет», true/false…; else `default`."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    try:
+        return _norm_bool(value)
+    except _Invalid:
+        return default
 
 
 def normalize_dict_patch(kind: str, patch: Any) -> dict[str, Any]:

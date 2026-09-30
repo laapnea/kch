@@ -27,6 +27,10 @@ log = logging.getLogger("kch_tracker.hub")
 SUBSCRIBER_QUEUE_SIZE = 1000
 PRESENCE_TTL = 75.0
 PRESENCE_SWEEP_INTERVAL = 5.0
+# Heartbeat entries kept per user (tabs/devices); beyond it the entry closest
+# to expiry is evicted. Bounds the cost of presence() and the frame size no
+# matter how many client_ids one user invents.
+PRESENCE_MAX_CLIENTS_PER_USER = 20
 
 # queue item kinds
 TX = "tx"
@@ -51,9 +55,11 @@ class Subscriber:
 class Hub:
     def __init__(self, *, queue_size: int = SUBSCRIBER_QUEUE_SIZE,
                  presence_ttl: float = PRESENCE_TTL,
-                 sweep_interval: float = PRESENCE_SWEEP_INTERVAL):
+                 sweep_interval: float = PRESENCE_SWEEP_INTERVAL,
+                 max_clients_per_user: int = PRESENCE_MAX_CLIENTS_PER_USER):
         self.queue_size = max(2, queue_size)  # room for [resync, close] after a drain
         self.presence_ttl = presence_ttl
+        self.max_clients_per_user = max(1, max_clients_per_user)
         self.sweep_interval = sweep_interval
         self._subs: dict[int, Subscriber] = {}
         self._ids = itertools.count(1)
@@ -161,7 +167,15 @@ class Hub:
     # ── presence ───────────────────────────────────────────────────────────
     def heartbeat(self, name: str, client_id: str, viewing: str | None) -> bool:
         """Register/refresh a presence heartbeat; returns True if presence changed."""
-        self._beats[(name, client_id)] = (viewing, time.monotonic() + self.presence_ttl)
+        key = (name, client_id)
+        if key not in self._beats:
+            self._expire()
+            mine = [(exp, k) for k, (_, exp) in self._beats.items() if k[0] == name]
+            if len(mine) >= self.max_clients_per_user:
+                mine.sort()
+                for _, k in mine[: len(mine) - self.max_clients_per_user + 1]:
+                    del self._beats[k]
+        self._beats[key] = (viewing, time.monotonic() + self.presence_ttl)
         return self._broadcast_presence_if_changed()
 
     def leave(self, name: str, client_id: str) -> bool:

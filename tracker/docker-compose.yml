@@ -7,15 +7,21 @@
 #   docker compose ps                           # STATUS: Up … (healthy)
 #   curl -s http://127.0.0.1:8080/api/health    # {"ok":true,…,"version":"1.0.0"}
 #
-# Перенос данных из Google-таблицы (сервер остановлен!):
+# Перенос данных из Google-таблицы (файл → Скачать → xlsx; сервер остановлен!):
 #   docker compose stop
 #   docker compose run --rm -v /path/to/Backlog.xlsx:/import.xlsx:ro kch-tracker \
-#     python -m kch_tracker import-xlsx /import.xlsx --replace
+#     python -m kch_tracker import-xlsx /import.xlsx --dry-run     # сводка и расхождения
+#   docker compose run --rm -v /path/to/Backlog.xlsx:/import.xlsx:ro kch-tracker \
+#     python -m kch_tracker import-xlsx /import.xlsx               # --replace, если задачи уже есть
 #   docker compose start
-#   (или через интерфейс: ⚙ Настройки → Импорт — сервер останавливать не нужно)
+#   (файл должен быть доступен на чтение uid 10001: chmod 644; или импорт через
+#    интерфейс: ⚙ Настройки → Импорт — сервер останавливать не нужно)
+#
+# Обновление (статика фронтенда «запекается» в образ — нужна пересборка):
+#   git pull && docker compose up -d --build
 #
 # Бэкап вручную (можно при работающем сервере):
-#   docker compose exec -T kch-tracker python -m kch_tracker backup /backups --keep 30
+#   docker compose exec -T kch-tracker sh -c 'umask 077; python -m kch_tracker backup /backups --keep 30'
 # Ночной бэкап — см. deploy/backup.cron (или раскомментируйте сервис backup ниже).
 
 name: kch-tracker
@@ -69,6 +75,7 @@ services:
   #   entrypoint: ["/bin/sh", "-c"]
   #   command:
   #     - |
+  #       umask 077
   #       while :; do
   #         python -m kch_tracker backup /backups --keep 30 || echo "backup failed" >&2
   #         sleep 86400

@@ -12,13 +12,31 @@ from zoneinfo import ZoneInfo
 from . import __version__
 
 
+class CliError(Exception):
+    """Printed as a one-line message; exit code 2 ("refused")."""
+
+
 def _settings(args: argparse.Namespace, **extra):
     from .config import load_settings
 
     overrides = {k: v for k, v in extra.items() if v is not None}
     if getattr(args, "data_dir", None):
         overrides["data_dir"] = args.data_dir
-    return load_settings(**overrides)
+    try:
+        return load_settings(**overrides)
+    except ValueError as e:  # bad TRACKER_TZ / TRACKER_PORT / boolean flag
+        raise CliError(f"Ошибка настроек: {e}") from None
+
+
+def _existing_db(args: argparse.Namespace) -> Path:
+    """DB path for commands that need an EXISTING database — resolved without
+    creating the data dir or secret.key when it is missing."""
+    from .config import resolve_db_path
+
+    path = resolve_db_path(getattr(args, "data_dir", None))
+    if not path.is_file():
+        raise CliError(f"База не найдена: {path}")
+    return path
 
 
 def _print_json(obj) -> None:
@@ -30,14 +48,17 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     from .api import create_app
 
-    settings = _settings(args, host=args.host, port=args.port, demo=True if args.demo else None)
+    settings = _settings(args, host=args.host, port=args.port, demo=True if args.demo else None,
+                         forwarded_allow_ips=args.forwarded_allow_ips)
     app = create_app(settings)
     uvicorn.run(
         app,
         host=settings.host,
         port=settings.port,
+        # X-Forwarded-For/-Proto are honoured only from these proxies (default:
+        # same host). "*" would let any client spoof its IP and the https scheme.
         proxy_headers=True,
-        forwarded_allow_ips="*",
+        forwarded_allow_ips=settings.forwarded_allow_ips,
         timeout_graceful_shutdown=5,
         workers=1,
         log_level="info",
@@ -55,7 +76,10 @@ def cmd_import_xlsx(args: argparse.Namespace) -> int:
     if not src.is_file():
         print(f"Файл не найден: {src}", file=sys.stderr)
         return 2
-    parsed = xlsx_io.parse_workbook(src, tz=settings.tz)
+    try:
+        parsed = xlsx_io.parse_workbook(src, tz=settings.tz)
+    except Exception as e:  # XlsxImportError, zip/XML errors, …
+        raise CliError(f"Не удалось прочитать файл Excel: {e}") from None
     print("Сводка:")
     _print_json(parsed.summary)
     if parsed.warnings:
@@ -92,6 +116,7 @@ def cmd_import_xlsx(args: argparse.Namespace) -> int:
 def cmd_export_xlsx(args: argparse.Namespace) -> int:
     from . import db, xlsx_io
 
+    _existing_db(args)
     settings = _settings(args)
     db.init_db(settings.db_path)
     tasks, dicts, _ = db.snapshot(settings.db_path)
@@ -110,11 +135,8 @@ def cmd_export_xlsx(args: argparse.Namespace) -> int:
 def cmd_backup(args: argparse.Namespace) -> int:
     from . import db
 
-    settings = _settings(args)
-    if not settings.db_path.exists():
-        print(f"База не найдена: {settings.db_path}", file=sys.stderr)
-        return 2
-    dest = db.backup(settings.db_path, args.dir, keep=args.keep)
+    path = _existing_db(args)
+    dest = db.backup(path, args.dir, keep=args.keep)
     integrity = db.integrity_check(dest)
     print(f"Бэкап: {dest} (integrity: {', '.join(integrity)})")
     return 0 if integrity == ["ok"] else 1
@@ -136,12 +158,9 @@ def cmd_demo_seed(args: argparse.Namespace) -> int:
 def cmd_check(args: argparse.Namespace) -> int:
     from . import db
 
-    settings = _settings(args)
-    if not settings.db_path.exists():
-        print(f"База не найдена: {settings.db_path}", file=sys.stderr)
-        return 2
-    db.init_db(settings.db_path)
-    report = db.check_report(settings.db_path)
+    path = _existing_db(args)
+    db.init_db(path)
+    report = db.check_report(path)
     print(f"integrity_check: {', '.join(report['integrity'])}")
     print(f"задач: {report['tasks']}, seq: {report['seq']}, next_task_num: {report['next_task_num']}")
     if report["dangling"]:
@@ -168,6 +187,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--host", default=None)
     s.add_argument("--port", type=int, default=None)
     s.add_argument("--demo", action="store_true", help="засеять демо-данные, если база пуста")
+    s.add_argument("--forwarded-allow-ips", default=None,
+                   help="IP/подсети прокси, которым верить в X-Forwarded-For/-Proto "
+                        "(иначе TRACKER_FORWARDED_ALLOW_IPS или 127.0.0.1)")
     s.set_defaults(func=cmd_serve)
 
     s = sub.add_parser("import-xlsx", help="импорт из выгрузки Google Sheets (сервер остановлен!)")
@@ -196,8 +218,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Exit codes: 0 ok; 1 `check` found problems / backup failed its
+    integrity check; 2 refused (bad settings, missing file or DB, unreadable
+    workbook, DB already has tasks without --replace)."""
     args = build_parser().parse_args(argv)
-    return int(args.func(args) or 0)
+    try:
+        return int(args.func(args) or 0)
+    except CliError as e:
+        print(str(e), file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

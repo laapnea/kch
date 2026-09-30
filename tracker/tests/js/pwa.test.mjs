@@ -1,0 +1,47 @@
+// node --test tests/js/  — web app manifest + icon files
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const STATIC = fileURLToPath(new URL('../../kch_tracker/static/', import.meta.url));
+const manifest = JSON.parse(readFileSync(STATIC + 'manifest.webmanifest', 'utf8'));
+
+function pngSize(path) {
+  const b = readFileSync(path);
+  assert.equal(b.toString('latin1', 1, 4), 'PNG', path);
+  return [b.readUInt32BE(16), b.readUInt32BE(20)];
+}
+
+test('manifest: names, relative start_url/scope, standalone, colors', () => {
+  assert.equal(manifest.name, 'КЧ Трекер');
+  assert.equal(manifest.short_name, 'КЧ');
+  assert.equal(manifest.start_url, './');
+  assert.equal(manifest.scope, './');
+  assert.equal(manifest.display, 'standalone');
+  assert.match(manifest.theme_color, /^#[0-9A-F]{6}$/i);
+  assert.match(manifest.background_color, /^#[0-9A-F]{6}$/i);
+  const all = JSON.stringify(manifest);
+  assert.ok(!/https?:\/\//.test(all), 'no absolute/external URLs');
+  assert.ok(!/"\//.test(all), 'no root-absolute paths (sub-path deploys)');
+});
+
+test('manifest icons exist with the declared sizes; maskable and 180px apple icon present', () => {
+  const purposes = new Set();
+  for (const ic of manifest.icons) {
+    const p = STATIC + ic.src;
+    assert.ok(existsSync(p), ic.src);
+    purposes.add(ic.purpose);
+    if (ic.type === 'image/png') {
+      const [w, h] = pngSize(p);
+      assert.equal(`${w}x${h}`, ic.sizes, ic.src);
+    }
+  }
+  assert.ok(purposes.has('maskable'));
+  assert.ok(manifest.icons.some((i) => i.sizes === '192x192'));
+  assert.ok(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'any'));
+  assert.deepEqual(pngSize(STATIC + 'icons/apple-touch-icon.png'), [180, 180]);
+  const svg = readFileSync(STATIC + 'icons/icon.svg', 'utf8');
+  assert.match(svg, /^<svg[^>]+viewBox="0 0 512 512"/);
+  assert.ok(!/href=|https?:\/\/(?!www\.w3\.org)/.test(svg), 'svg is self-contained');
+});

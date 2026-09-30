@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import threading
 from types import SimpleNamespace
 
@@ -393,3 +394,164 @@ async def test_cancelled_caller_still_processed(proc, settings):
     await asyncio.sleep(0.2)
     r = await proc.submit(c, "Аида", True)
     assert r["result"] == "duplicate"
+
+
+# ─── regressions (adversarial review) ────────────────────────────────────────
+
+def history(settings, task_id):
+    with db.read_conn(settings.db_path) as conn:
+        return db.task_history(conn, task_id)
+
+
+async def test_dict_upsert_rejects_non_finite_extra(proc, settings):
+    import math
+    for bad in (math.nan, math.inf, 10**400):
+        e = await expect_error(proc.submit(new_cmd("dict.upsert", kind="stream", value="КЧ ММ",
+                                                   patch={"extra": {"x": bad}}), "Аида", True), 422, "validation")
+        assert "extra.x" in e.details
+    await expect_error(proc.submit(new_cmd("dict.upsert", kind="stream", value="КЧ ММ",
+                                           patch={"sort_order": 10**400}), "Аида", True), 422)
+    assert all_events(settings) == []  # nothing committed
+    db.snapshot(settings.db_path)
+
+
+async def test_import_sanitizes_extra_bools_and_numbers(proc, settings):
+    import math
+    dicts = domain.default_dicts()
+    dicts["status"][0].update(extra={"era": "red", "x": math.nan, "deep": {"a": 1}})
+    dicts["status"].append({"value": "S", "final": "false", "active": "false", "sort_order": math.nan})
+    dicts["status"].append({"value": "F", "final": "да", "sort_order": 10**400})
+    dicts["person"][0]["extra"] = {"era": "bogus", "login": "i.ivanov"}
+    r = await proc.submit_internal("import.replace", {"tasks": [], "dicts": dicts,
+                                                      "summary": {"bad": math.nan, "ok": 1}}, "Аида")
+    assert r["summary"]["ok"] == 1 and "bad" not in r["summary"]
+    assert any("Backlog" in w and "x" in w and "deep" in w for w in r["warnings"])
+    _, d, _ = db.snapshot(settings.db_path)  # would raise if anything non-finite were stored
+    st = {i["value"]: i for i in d["status"]}
+    assert st["Backlog"]["extra"] == {"era": "red"}
+    assert st["S"]["final"] is False and st["S"]["active"] is False and st["S"]["sort_order"] == 7.0
+    assert st["F"]["final"] is True and st["F"]["sort_order"] == 8.0
+    assert d["person"][0]["extra"] == {"login": "i.ivanov"}
+
+
+async def test_import_out_of_range_ids_get_new_ids(proc, settings):
+    tasks = [{"id": "T-99999999999999999999", "title": "огромный id"},
+             {"id": "T-5", "num": 10**30, "title": "огромный num"},
+             {"id": "T-" + "9" * 5000, "title": "очень длинный id"},
+             {"id": "T-3", "title": "обычная", "rank": 10**400}]
+    r = await proc.submit_internal("import.replace", {"tasks": tasks, "dicts": {}}, "Аида")
+    assert r["summary"]["tasks"] == 4
+    assert sum("присвоен новый" in w for w in r["warnings"]) == 3
+    by_title = {t["title"]: t for t in db.snapshot(settings.db_path)[0]}
+    assert by_title["обычная"]["id"] == "T-3" and by_title["обычная"]["rank"] == 4.0
+    assert sorted(by_title[k]["num"] for k in ("огромный id", "огромный num", "очень длинный id")) == [4, 5, 6]
+
+
+async def test_import_never_reuses_ids_and_scopes_history(proc, settings):
+    """Regression: import used to reset next_task_num to max(file)+1, so ids created
+    after the export were reused and their history mixed two unrelated tasks."""
+    for i in range(3):
+        await create(proc, title=f"t{i}")
+    exported = {"tasks": [{"id": "T-1", "title": "t0"}, {"id": "T-2", "title": "t1"}], "dicts": {}}
+    await create(proc, title="секретная старая задача")  # T-4
+    await proc.submit(upd("T-4", "comment", None, "old comment"), "Аида", False)
+    c1 = new_cmd("task.create", data={"title": "created before the import"})  # T-5
+    await proc.submit(c1, "Аида", False)
+    assert [e["type"] for e in history(settings, "T-1")] == ["task.created"]
+    await proc.submit_internal("import.replace", exported, "Аида")
+    with db.read_conn(settings.db_path) as conn:
+        assert db.get_meta(conn, "next_task_num") == "6"
+    t = await create(proc, title="brand new")
+    assert t["id"] == "T-6"
+    assert [e["type"] for e in history(settings, "T-6")] == ["task.created"]
+    # events of a previous incarnation of an imported id are not its history
+    assert history(settings, "T-1") == []
+    await proc.submit(upd("T-1", "comment", None, "после импорта"), "Аида", False)
+    assert [e["type"] for e in history(settings, "T-1")] == ["task.updated"]
+    # a retried pre-import command is a duplicate, but must not return another task
+    r = await proc.submit(c1, "Аида", False)
+    assert r["result"] == "duplicate" and r["task"] is None
+    # an import whose file has no ids continues after everything ever allocated
+    r = await proc.submit_internal("import.replace", {"tasks": [{"title": "без id"}], "dicts": {}}, "Аида")
+    assert [t["id"] for t in db.snapshot(settings.db_path)[0]] == ["T-7"]
+
+
+async def test_import_created_at_rules(proc, settings):
+    from datetime import date, datetime
+    tasks = [
+        {"id": "T-1", "title": "будущее", "status": "Done", "end_date": "2026-01-01",
+         "created_at": "2099-01-01T10:00:00Z"},
+        {"id": "T-2", "title": "дата", "created_at": date(2026, 3, 2)},
+        {"id": "T-3", "title": "наивное время", "created_at": datetime(2026, 3, 2, 12, 0)},
+        {"id": "T-4", "title": "мусор", "created_at": "вчера"},
+    ]
+    now = domain.now_iso()
+    await proc.submit_internal("import.replace", {"tasks": tasks, "dicts": {}}, "Аида")
+    by_id = {t["id"]: t for t in db.snapshot(settings.db_path)[0]}
+    assert by_id["T-1"]["created_at"] <= domain.now_iso() and by_id["T-1"]["created_at"] >= now
+    assert by_id["T-1"]["closed_at"] <= domain.now_iso()  # never in the future
+    assert by_id["T-2"]["created_at"] == "2026-03-01T21:00:00.000Z"  # midnight Moscow
+    assert by_id["T-3"]["created_at"] == "2026-03-02T09:00:00.000Z"  # naive = TRACKER_TZ
+    assert by_id["T-4"]["created_at"] >= now
+
+
+async def test_import_keeps_someone_able_to_log_in(proc, settings):
+    dicts = {"person": [{"value": "Аида", "active": False}, {"value": "Иван", "active": "нет"}]}
+    r = await proc.submit_internal("import.replace", {"tasks": [], "dicts": dicts}, "Аида")
+    assert any("активного исполнителя" in w for w in r["warnings"])
+    assert all(p["active"] for p in db.snapshot(settings.db_path)[1]["person"])
+
+
+async def test_dict_rename_emits_task_events(proc, settings):
+    """Regression: the cascade bumped versions without any task event (history gaps)."""
+    t1 = await create(proc, title="A", stream="Наем")
+    await create(proc, title="B", stream="КЧ МК")
+    r = await proc.submit(new_cmd("dict.rename", kind="stream", old="Наем", new="Найм"), "Андрей", True)
+    evs = all_events(settings)
+    assert [e["type"] for e in evs[-2:]] == ["dict.renamed", "task.updated"]
+    assert r["seq"] == evs[-2]["seq"] and [e["seq"] for e in evs] == list(range(1, len(evs) + 1))
+    tu = evs[-1]
+    assert tu["entity_id"] == t1["id"] and tu["version"] == 2 and tu["cmd_id"] is None
+    assert tu["payload"]["changes"] == {"stream": ["Наем", "Найм"]} and tu["payload"]["task"]["stream"] == "Найм"
+    hist = history(settings, t1["id"])
+    assert [(e["type"], e["version"]) for e in hist] == [("task.updated", 2), ("task.created", 1)]
+    # the history route serves tasks only, never dict entities
+    assert history(settings, "stream:Найм") == []
+
+
+async def test_person_lockout_guards(settings):
+    hub = Hub()
+    await hub.start()
+    p = EventProcessor(dataclasses.replace(settings, admins=frozenset({"Андрей"})), hub)
+    await p.start()
+    try:
+        def deact(value):
+            return new_cmd("dict.upsert", kind="person", value=value, patch={"active": False})
+        e = await expect_error(p.submit(deact("Андрей"), "Андрей", True), 409, "lockout")
+        assert "самого себя" in e.message
+        await expect_error(p.submit(new_cmd("dict.delete", kind="person", value="Андрей"), "Андрей", True), 409, "lockout")
+        # the last TRACKER_ADMINS name can't be switched off or renamed away by someone else either
+        await expect_error(p.submit(deact("Андрей"), "Аида", True), 409, "lockout")
+        e = await expect_error(p.submit(new_cmd("dict.rename", kind="person", old="Андрей", new="Андрей К."),
+                                        "Аида", True), 409, "lockout")
+        assert "TRACKER_ADMINS" in e.message
+        # others: fine; renaming yourself is fine too (you log in under the new name)
+        assert (await p.submit(deact("Иван"), "Андрей", True))["result"] == "applied"
+        assert (await p.submit(new_cmd("dict.rename", kind="person", old="Аида", new="Аида А."),
+                               "Аида", True))["result"] == "applied"
+        # an already inactive person can be deleted / renamed freely
+        assert (await p.submit(new_cmd("dict.delete", kind="person", value="Иван"), "Андрей", True))["result"] == "applied"
+    finally:
+        hub.close()
+        await p.stop()
+
+
+async def test_last_active_person_guard(proc):
+    names = [n for n in domain.DEFAULT_ERA_MAP if n != "Аида"]
+    for n in names:
+        r = await proc.submit(new_cmd("dict.upsert", kind="person", value=n, patch={"active": False}), "Аида", True)
+        assert r["result"] == "applied"
+    # «Аида» is the last active person: nobody (not even a CLI/other actor) may switch her off
+    e = await expect_error(proc.submit(new_cmd("dict.upsert", kind="person", value="Аида",
+                                               patch={"active": False}), "cli", True), 409, "lockout")
+    assert "хотя бы один" in e.message

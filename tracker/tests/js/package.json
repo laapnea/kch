@@ -1,0 +1,7 @@
+{
+  "name": "kch-tracker-js-tests",
+  "private": true,
+  "type": "module",
+  "description": "Makes `node --test tests/js/` work on Node 22 (a directory argument is loaded as a module: main → run-all.mjs imports every *.test.mjs). `node --test tests/js/*.test.mjs` also works.",
+  "main": "run-all.mjs"
+}

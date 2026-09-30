@@ -280,3 +280,68 @@ def test_sigterm_with_open_stream_real_process(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+# ─── regressions (adversarial review) ────────────────────────────────────────
+
+@pytest.mark.parametrize("kw", [{"headers": {"Last-Event-ID": "abc"}}, {"headers": {"Last-Event-ID": "1e3"}},
+                                {"headers": {"Last-Event-ID": "-3"}}, {"params": {"since": "x"}},
+                                {"headers": {"Last-Event-ID": "9" * 40}}])
+async def test_garbage_resume_point_gets_resync(live_server, kw):
+    """Regression: an unparseable resume point silently became 'live from now' (gap)."""
+    srv = live_server()
+    c = await client_for(srv)
+    await create_n(c, 3)
+    async with c.stream("GET", "/api/stream", **kw) as r:
+        it = sse_frames(r)
+        assert (await next_frame(it))["event"] == "hello"
+        assert (await next_frame(it))["event"] == "presence"
+        assert (await next_frame(it))["event"] == "resync"
+    await c.aclose()
+
+
+async def test_garbage_header_falls_back_to_valid_since(live_server):
+    srv = live_server()
+    c = await client_for(srv)
+    await create_n(c, 4)
+    async with c.stream("GET", "/api/stream", headers={"Last-Event-ID": "abc"}, params={"since": "2"}) as r:
+        it = sse_frames(r)
+        assert [int((await next_frame(it, "tx"))["id"]) for _ in range(2)] == [3, 4]
+    await c.aclose()
+
+
+async def test_surrogate_presence_cannot_kill_streams(live_server):
+    """Regression: POST api/presence with viewing "\\ud800" aborted every SSE stream
+    and leaked subscribers."""
+    srv = live_server()
+    victim = await client_for(srv, "Аида")
+    attacker = await client_for(srv, "Катя")
+    async with victim.stream("GET", "/api/stream", params={"client_id": "v1"}) as r:
+        it = sse_frames(r)
+        await next_frame(it, "presence")
+        r2 = await attacker.post("/api/presence", content=b'{"client_id":"evil","viewing":"\\ud800"}',
+                                 headers={"Content-Type": "application/json"})
+        assert r2.status_code == 400 and r2.json()["error"] == "malformed"
+        resp = (await attacker.post("/api/commands", json=new_cmd("task.create", data={"title": "жив"}))).json()
+        fr = await next_frame(it, "tx")
+        assert fr["json"]["seq"] == resp["seq"]  # the stream is still alive
+        assert (await victim.post("/api/presence", json={"client_id": "v1", "viewing": None})).status_code == 200
+    await wait_subscribers(victim, 0)  # no leaked subscriber
+    await victim.aclose()
+    await attacker.aclose()
+
+
+async def test_presence_clients_capped_per_user():
+    from kch_tracker.hub import Hub
+
+    hub = Hub(max_clients_per_user=5)
+    await hub.start()
+    for i in range(50):
+        hub.heartbeat("Аида", f"z{i}", f"T-{i}")
+    hub.heartbeat("Иван", "i1", None)
+    users = {u["name"]: u for u in hub.presence()["users"]}
+    assert users["Аида"]["clients"] == 5 and users["Аида"]["viewing"] == [f"T-{i}" for i in range(45, 50)]
+    assert users["Иван"]["clients"] == 1
+    hub.heartbeat("Аида", "z49", "T-1")  # refreshing an existing client never evicts
+    assert {u["name"]: u for u in hub.presence()["users"]}["Аида"]["clients"] == 5
+    hub.close()

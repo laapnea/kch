@@ -120,21 +120,51 @@ async def test_tampered_cookie_and_inactive_person(asgi):
 
 
 async def test_auth_header_mode(asgi):
-    _, c = await asgi(auth_header="X-Remote-User")
-    assert (await c.get("/api/login-options")).json()["auth_header"] is True
-    await login(c, "Аида")
-    r = await c.post("/api/commands", json=new_cmd("dict.upsert", kind="person", value="Андрей",
-                                                     patch={"extra": {"login": "A.Kushnirov"}}))
-    assert r.status_code == 200
-    c.cookies.clear()
+    """SSO header mode WITHOUT a team password: the header is the only identity."""
+    app, c = await asgi(auth_header="X-Remote-User", admins="Андрей")
+    opts = (await c.get("/api/login-options")).json()
+    assert opts["auth_header"] is True and opts["cookie_login"] is False
+    sso = {"X-Remote-User": "Андрей".encode()}
+    r = await c.post("/api/commands", headers=sso, json=new_cmd(
+        "dict.upsert", kind="person", value="Андрей", patch={"extra": {"login": "A.Kushnirov"}}))
+    assert r.status_code == 200, r.text
     assert (await c.get("/api/me", headers={"X-Remote-User": "a.kushnirov"})).json()["name"] == "Андрей"
     assert (await c.get("/api/me", headers={"X-Remote-User": "Катя".encode()})).json()["name"] == "Катя"
     assert_error(await c.get("/api/me", headers={"X-Remote-User": "stranger"}), 403, "forbidden")
-    assert_error(await c.get("/api/me"), 401)  # header absent → cookie required
-    await login(c, "Юля")
+    # regression: password-less cookie login would let anyone reaching the app
+    # without the header (anonymous proxy path, direct port) pick any identity
+    assert_error(await c.post("/api/login", json={"name": "Андрей"}), 403, "forbidden")
+    assert "set-cookie" not in (await c.post("/api/login", json={"name": "Андрей"})).headers
+    assert_error(await c.get("/api/me"), 401, "unauthenticated")  # header absent
+    assert_error(await c.get("/api/me", headers={"X-Remote-User": "  "}), 401)  # blank header
+    c.cookies.set(COOKIE_NAME, sign_session(app.state.settings.secret, "Андрей"))  # a cookie from before
+    assert_error(await c.get("/api/me"), 401)
+
+
+async def test_auth_header_mode_with_password(asgi):
+    """SSO header + team password: cookie login is a password-protected fallback."""
+    _, c = await asgi(auth_header="X-Remote-User", password="pw")
+    assert (await c.get("/api/login-options")).json()["cookie_login"] is True
+    assert_error(await c.post("/api/login", json={"name": "Юля"}), 401, "bad_password")
+    await login(c, "Юля", "pw")
+    assert (await c.get("/api/me")).json()["name"] == "Юля"  # header absent → cookie
+    assert (await c.get("/api/me", headers={"X-Remote-User": " "})).json()["name"] == "Юля"
     # header present wins over the cookie
     assert (await c.get("/api/me", headers={"X-Remote-User": "Катя".encode()})).json()["name"] == "Катя"
-    assert (await c.get("/api/me")).json()["name"] == "Юля"
+
+
+async def test_password_rotation_revokes_sessions(asgi, tmp_path):
+    """Regression: the session MAC is bound to the team password."""
+    shared = {"data_dir": tmp_path / "shared", "secret": "same-secret"}
+    _, c1 = await asgi(password="old-pass", **shared)
+    await login(c1, "Аида", "old-pass")
+    token = c1.cookies[COOKIE_NAME]
+    assert (await c1.get("/api/me")).status_code == 200
+    _, c2 = await asgi(password="NEW-pass", **shared)  # same data dir + secret, new password
+    c2.cookies.set(COOKIE_NAME, token)
+    assert_error(await c2.get("/api/me"), 401, "unauthenticated")
+    await login(c2, "Аида", "NEW-pass")
+    assert (await c2.get("/api/me")).status_code == 200
 
 
 async def test_admins(asgi):
@@ -384,3 +414,171 @@ async def test_static_weird_paths(asgi):
         r = await c.get(bad)
         assert r.status_code == 404, bad
         assert_security_headers(r)
+
+
+# ─── regressions (adversarial review) ────────────────────────────────────────
+
+JSON = {"Content-Type": "application/json"}
+
+
+async def seq_of(c):
+    return (await c.get("/api/health")).json()["seq"]
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity", "1e400", "-1e999"])
+async def test_non_finite_json_rejected(asgi, literal):
+    """Regression: NaN in dict extra was committed and then broke bootstrap/events/SSE forever."""
+    _, c = await asgi()
+    await login(c)
+    body = ('{"cmd_id":"nan1","type":"dict.upsert","kind":"stream","value":"КЧ ММ",'
+            '"patch":{"extra":{"x":' + literal + '}}}')
+    assert_error(await c.post("/api/commands", content=body.encode(), headers=JSON), 400, "malformed")
+    assert await seq_of(c) == 0  # nothing committed
+    assert (await c.get("/api/bootstrap")).status_code == 200
+    assert (await c.get("/api/events", params={"since": 0})).status_code == 200
+
+
+async def test_huge_numbers_are_validation_errors(asgi):
+    _, c = await asgi()
+    await login(c)
+    await c.post("/api/commands", json=new_cmd("task.create", data={"title": "x"}))
+    big = "1" + "0" * 400
+    body = '{"cmd_id":"big1","type":"task.update","task_id":"T-1","changes":{"rank":{"from":1,"to":' + big + '}}}'
+    r = await c.post("/api/commands", content=body.encode(), headers=JSON)
+    assert "rank" in assert_error(r, 422, "validation")["details"]
+    body = '{"cmd_id":"big2","type":"dict.upsert","kind":"stream","value":"X","patch":{"extra":{"n":' + big + '}}}'
+    assert_error(await c.post("/api/commands", content=body.encode(), headers=JSON), 422)
+    # query integers beyond SQLite's 64-bit range: 400 or clamped, never 500
+    assert_error(await c.get("/api/events", params={"before": "9" * 30}), 400, "malformed")
+    for params in ({"before": "99999999999999999999"}, {"since": "99999999999999999999"}):
+        r = await c.get("/api/events", params=params)
+        assert r.status_code == 200, (params, r.text)
+
+
+async def test_lone_surrogates_rejected(asgi):
+    """Regression: a lone surrogate in presence `viewing` killed every SSE stream."""
+    _, c = await asgi()
+    await login(c)
+    for path, body in (("/api/presence", '{"client_id":"evil","viewing":"\\ud800"}'),
+                       ("/api/presence", '{"client_id":"\\udfff","viewing":null}'),
+                       ("/api/commands", '{"cmd_id":"s1","type":"task.update","task_id":"\\ud800",'
+                                         '"changes":{"title":{"from":"a","to":"b"}}}'),
+                       ("/api/commands", '{"cmd_id":"s2","type":"task.create","data":{"title":"a\\ud800"}}'),
+                       ("/api/commands", '{"cmd_id":"s3","type":"task.create","data":{"\\ud800":1}}'),
+                       ("/api/login", '{"name":"\\ud800"}')):
+        r = await c.post(path, content=body.encode(), headers=JSON)
+        assert_error(r, 400, "malformed")
+    # a valid surrogate PAIR is just an emoji
+    r = await c.post("/api/commands", content=b'{"cmd_id":"s4","type":"task.create","data":{"title":"ok \\ud83d\\ude00"}}',
+                     headers=JSON)
+    assert r.json()["task"]["title"] == "ok 😀"
+    # control characters in presence tokens are refused too; presence keeps working
+    assert_error(await c.post("/api/presence", json={"client_id": "c1", "viewing": "T-1\x00"}), 400)
+    r = await c.post("/api/presence", json={"client_id": "v1", "viewing": None})
+    assert r.status_code == 200 and r.json()["presence"]["users"][0]["name"] == "Аида"
+
+
+async def test_deep_json_is_400_with_headers(asgi):
+    """Regression: RecursionError on an unauthenticated route → plain-text 500 without CSP."""
+    _, c = await asgi()
+    deep = b"[" * 200_000 + b"]" * 200_000
+    r = await c.post("/api/login", content=deep, headers=JSON)
+    assert_error(r, 400, "malformed")
+    assert_security_headers(r)
+
+
+async def test_unexpected_error_is_json_500_with_headers(settings_factory, monkeypatch):
+    import httpx
+
+    app = api_mod.create_app(settings_factory())
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            await login(c)
+
+            def boom(path):
+                raise RuntimeError("boom")
+            monkeypatch.setattr(api_mod.db, "snapshot", boom)
+            r = await c.get("/api/bootstrap")
+            assert_error(r, 500, "internal")
+            assert_security_headers(r)
+            assert r.headers["cache-control"] == "no-store"
+
+
+async def test_history_route_serves_tasks_only(asgi):
+    _, c = await asgi()
+    await login(c)
+    await c.post("/api/commands", json=new_cmd("task.create", data={"title": "x", "stream": "Наем"}))
+    r = await c.post("/api/commands", json=new_cmd("dict.rename", kind="stream", old="Наем", new="Найм"))
+    assert r.json()["result"] == "applied"
+    assert_error(await c.get("/api/tasks/stream:Найм/history"), 404, "not_found")
+    hist = (await c.get("/api/tasks/T-1/history")).json()["events"]
+    assert [(e["type"], e["version"]) for e in hist] == [("task.updated", 2), ("task.created", 1)]
+
+
+async def test_lockout_via_http(asgi):
+    _, c = await asgi()
+    await login(c, "Аида")
+    r = await c.post("/api/commands", json=new_cmd("dict.upsert", kind="person", value="Аида", patch={"active": False}))
+    assert_error(r, 409, "lockout")
+    assert (await c.get("/api/me")).status_code == 200
+
+
+def test_module_level_app_is_lazy(tmp_path, monkeypatch):
+    """`uvicorn kch_tracker.api:app` works; importing the module creates nothing."""
+    monkeypatch.setenv("TRACKER_DATA_DIR", str(tmp_path / "lazy"))
+    monkeypatch.setenv("TRACKER_SECRET", "x" * 32)
+    assert "app" not in vars(api_mod) and not (tmp_path / "lazy").exists()
+    try:
+        app = api_mod.app
+        assert app is api_mod.app and app.state.settings.data_dir == tmp_path / "lazy"
+    finally:
+        vars(api_mod).pop("app", None)
+    with pytest.raises(AttributeError):
+        api_mod.nope  # noqa: B018
+
+
+def test_sse_frames_never_fail_to_encode():
+    assert api_mod._sse("presence", '{"v":"\ud800"}') == b'event: presence\ndata: {"v":"?"}\n\n'
+
+
+async def test_real_xlsx_import_with_poisoned_cells(asgi, tmp_path):
+    """End-to-end with the real xlsx_io: NaN in «Доп.» and an out-of-range ID must
+    neither break the import nor poison the DB (was: 200 then bootstrap 500 / import 500)."""
+    import io
+    from datetime import date
+
+    import openpyxl
+
+    from kch_tracker import demo, xlsx_io
+
+    d = demo.build_demo(date(2026, 9, 30))
+    tasks = [dict(t, version=1, created_at="2026-09-01T00:00:00.000Z", updated_at="2026-09-01T00:00:00.000Z",
+                  updated_by=None, closed_at=None) for t in d["tasks"]]
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx_io.build_workbook(tasks, d["dicts"], today=date(2026, 9, 30))))
+    # locate cells by header text, not by fixed coordinates
+    ref = wb["Справочники"]
+    cell = next(c for row in ref.iter_rows() for c in row if c.value == "Доп.")  # first block = statuses
+    value_col = next(c.column for c in ref[cell.row] if c.value == "Значение")
+    assert ref.cell(cell.row + 1, value_col).value == "Backlog"
+    ref.cell(cell.row + 1, cell.column).value = '{"era":"red","x":NaN}'
+    backlog = wb["Бэклог"]
+    id_col = next(c.column for c in backlog[1] if c.value == "ID")
+    assert backlog.cell(2, id_col).value == "T-1"
+    backlog.cell(2, id_col).value = "T-99999999999999999999"
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    _, c = await asgi()
+    await login(c)
+    r = await c.post("/api/admin/import?mode=replace", content=buf.getvalue(),
+                     headers={"Content-Type": api_mod.XLSX_MIME})
+    assert r.status_code == 200, r.text
+    assert r.json()["summary"]["tasks"] == 80
+    boot = await c.get("/api/bootstrap")
+    assert boot.status_code == 200
+    backlog = next(i for i in boot.json()["dicts"]["status"] if i["value"] == "Backlog")
+    assert "x" not in backlog["extra"]
+    ids = {t["id"] for t in boot.json()["tasks"]}
+    assert "T-1" not in ids and "T-81" in ids and "T-99999999999999999999" not in ids
+    assert (await c.get("/api/events", params={"since": 0})).status_code == 200

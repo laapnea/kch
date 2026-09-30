@@ -7,6 +7,14 @@
 - Optional shared team password; wrong password → 401 after ~0.5 s.
 - Optional trusted SSO header (TRACKER_AUTH_HEADER): when present it wins;
   matched against person extra.login or the person value; unknown → 403.
+  In SSO mode WITHOUT a team password, cookie login is disabled: a request
+  that reaches the app without the header (anonymous proxy path, direct
+  access) must not be able to pick any identity. With a password, cookie
+  login stays available as a password-protected fallback.
+- The session MAC key is derived from the secret AND the team password:
+  changing TRACKER_PASSWORD (e.g. after someone leaves) invalidates every
+  issued cookie; rotating secret.key does too. (Sessions are stateless:
+  logout only clears the browser's cookie.)
 - Admins: TRACKER_ADMINS; empty → everyone is admin.
 """
 
@@ -43,7 +51,8 @@ def _b64d(text: str) -> bytes:
 
 
 def _mac(secret: str, payload: bytes) -> str:
-    return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    # surrogatepass: env values with non-UTF-8 bytes arrive surrogate-escaped
+    return hmac.new(secret.encode("utf-8", "surrogatepass"), payload, hashlib.sha256).hexdigest()
 
 
 def sign_session(secret: str, name: str, issued: int | None = None) -> str:
@@ -78,7 +87,8 @@ def verify_session(secret: str, token: str | None, *, max_age: int = COOKIE_MAX_
 def passwords_equal(given: Any, expected: str) -> bool:
     if not isinstance(given, str):
         given = ""
-    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+    return hmac.compare_digest(given.encode("utf-8", "surrogatepass"),
+                               expected.encode("utf-8", "surrogatepass"))
 
 
 @dataclass(frozen=True)
@@ -125,10 +135,24 @@ class PeopleCache:
         return it if it and it["active"] else None
 
 
+def session_key(secret: str, password: str | None) -> str:
+    """Cookie MAC key: the secret, bound to the current team password (if any)."""
+    if not password:
+        return secret
+    fp = hashlib.sha256(("kch-session-pw\x00" + password).encode("utf-8", "surrogatepass")).hexdigest()
+    return f"{secret}|pw:{fp}"
+
+
 class Auth:
     def __init__(self, settings: Settings, people: PeopleCache):
         self.settings = settings
         self.people = people
+        self._key = session_key(settings.secret, settings.password)
+
+    @property
+    def cookie_login(self) -> bool:
+        """POST api/login allowed? Not in SSO-header mode without a password."""
+        return not self.settings.auth_header or bool(self.settings.password)
 
     # ── helpers ────────────────────────────────────────────────────────────
     def is_admin(self, name: str) -> bool:
@@ -156,6 +180,7 @@ class Auth:
                         "era": domain.era_for_person(it, it["value"])} for it in self.people.active()],
             "password_required": bool(self.settings.password),
             "auth_header": bool(self.settings.auth_header),
+            "cookie_login": self.cookie_login,
         }
 
     def check_password(self, given: Any) -> bool:
@@ -169,7 +194,7 @@ class Auth:
         return request.url.scheme == "https"
 
     def session_token(self, name: str) -> str:
-        return sign_session(self.settings.secret, name)
+        return sign_session(self._key, name)
 
     # ── request identity ───────────────────────────────────────────────────
     def resolve(self, request: Request) -> Identity:
@@ -189,7 +214,10 @@ class Auth:
                                        "Пользователь из SSO не найден среди активных исполнителей",
                                        {"login": value.strip()[:100]})
                 return self.identity(item)
-        name = verify_session(self.settings.secret, request.cookies.get(COOKIE_NAME))
+            if not self.cookie_login:
+                raise CommandError(401, "unauthenticated",
+                                   "Вход выполняется через корпоративный SSO: нет заголовка с логином")
+        name = verify_session(self._key, request.cookies.get(COOKIE_NAME))
         if name is None:
             raise CommandError(401, "unauthenticated", "Нужно войти")
         item = self.people.get_active(name)

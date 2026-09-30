@@ -176,3 +176,74 @@ def test_settings_env_and_overrides(tmp_path, monkeypatch):
     assert load_settings().db_path == tmp_path / "other.sqlite3"
     with pytest.raises(TypeError):
         load_settings(nope=1)
+
+
+# ─── regressions (adversarial review) ────────────────────────────────────────
+
+def test_control_characters_are_stripped():
+    """Text that the xlsx export would silently drop must not be stored at all."""
+    assert normalize_field("title", "ctl\x00\x01\x0bchars") == "ctlchars"
+    assert normalize_field("comment", "a\x1fb") == "ab"
+    assert normalize_field("comment", "a\rb\r\nc\td\x7f\x85e￾") == "a\nb\nc\tde"
+    assert normalize_field("comment", "x\ud800y") == "xy"  # lone surrogate
+    assert normalize_field("stream", "КЧ\x00 ММ") == "КЧ ММ"
+    with pytest.raises(ValidationError):
+        normalize_field("title", "\x00\x01")  # nothing left → title required
+    assert domain.normalize_dict_value(" Стрим\x07 ") == "Стрим"
+    # CAS `from` values are normalized the same way (lenient mode)
+    assert normalize_field("comment", "a\x00b", strict=False) == "ab"
+
+
+def test_non_finite_and_huge_numbers():
+    for bad in (10**400, -(10**400)):
+        with pytest.raises(ValidationError):
+            normalize_field("rank", bad)  # OverflowError must become a validation error
+        assert normalize_field("rank", bad, strict=False) == bad  # lenient: never raises
+    for extra in ({"x": math.nan}, {"x": math.inf}, {"x": -math.inf}, {"x": 2**60},
+                  {"x": "y" * 501}, {"\x00": 1}, {str(i): i for i in range(40)}):
+        with pytest.raises(ValidationError):
+            domain.normalize_extra_patch("stream", extra)
+    assert domain.normalize_extra_patch("stream", {"x": 1.5, "n": 2**53 - 1, "b": True, "s": "a\x00b"}) == \
+        {"x": 1.5, "n": 2**53 - 1, "b": True, "s": "ab"}
+
+
+def test_dumps_refuses_nan():
+    """Last line of defense: a non-finite number can never be written to the DB."""
+    from kch_tracker import db
+    for bad in (math.nan, math.inf):
+        with pytest.raises(ValueError):
+            db.dumps({"extra": {"x": bad}})
+
+
+def test_sanitize_extra_and_loose_bool():
+    clean, dropped = domain.sanitize_extra({"era": "red", "x": math.nan, "nested": {"a": 1},
+                                            "bad_era": "red", "k": None, "big": 10**30})
+    assert clean == {"era": "red", "bad_era": "red"} and sorted(dropped) == ["big", "nested", "x"]
+    assert domain.sanitize_extra({"era": "bogus"}) == ({}, ["era"])
+    assert domain.sanitize_extra(None) == ({}, []) and domain.sanitize_extra("junk") == ({}, ["extra"])
+    for v, want in (("false", False), ("0", False), ("нет", False), (0, False), ("true", True),
+                    (1, True), (True, True), (None, True), ("", True), ("может быть", True), (2.5, True)):
+        assert domain.loose_bool(v, True) is want, v
+
+
+def test_task_num_from_id_bounds():
+    assert domain.task_num_from_id("T-99999999999999999999") is None
+    assert domain.task_num_from_id("T-" + "9" * 5000) is None  # no int() digit-limit ValueError
+    assert domain.task_num_from_id("T-" + "1" * 18) == int("1" * 18)
+
+
+def test_settings_validate_tz_before_side_effects(tmp_path, monkeypatch):
+    d = tmp_path / "nothere"
+    monkeypatch.setenv("TRACKER_TZ", "Mars/Base")
+    with pytest.raises(ValueError, match="TRACKER_TZ"):
+        load_settings(data_dir=d)
+    assert not d.exists()  # no data dir / secret.key created for a bad config
+    monkeypatch.setenv("TRACKER_TZ", "Asia/Yekaterinburg")
+    assert load_settings(data_dir=d).tz == "Asia/Yekaterinburg"
+
+
+def test_settings_forwarded_allow_ips(tmp_path, monkeypatch):
+    assert load_settings(data_dir=tmp_path / "a").forwarded_allow_ips == "127.0.0.1"
+    monkeypatch.setenv("TRACKER_FORWARDED_ALLOW_IPS", "10.0.0.5, 172.16.0.0/12")
+    assert load_settings(data_dir=tmp_path / "a").forwarded_allow_ips == "10.0.0.5, 172.16.0.0/12"
+    assert load_settings(data_dir=tmp_path / "a", forwarded_allow_ips="*").forwarded_allow_ips == "*"

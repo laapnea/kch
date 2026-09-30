@@ -122,3 +122,44 @@ def test_import_export_cli(data_dir, tmp_path, fake_xlsx, capsys):
     assert main(["export-xlsx", str(out_file), "--no-archived"]) == 0
     assert out_file.read_bytes() == b"PK-fake" and fake_xlsx == {"n": 1, "include_archived": False}
     assert main(["import-xlsx", str(tmp_path / "missing.xlsx")]) == 2
+
+
+# ─── regressions (adversarial review) ────────────────────────────────────────
+
+def test_import_non_xlsx_is_refused_cleanly(data_dir, tmp_path, capsys):
+    """Real xlsx_io: an unreadable workbook is exit 2 with a message, not a traceback."""
+    bad = tmp_path / "bad.xlsx"
+    bad.write_bytes(b"not a zip")
+    assert main(["import-xlsx", str(bad), "--dry-run"]) == 2
+    err = capsys.readouterr().err
+    assert "Не удалось прочитать файл Excel" in err and "Traceback" not in err
+
+
+@pytest.mark.parametrize("cmd", [["check"], ["backup", "BACKUPS"], ["export-xlsx", "OUT.xlsx"]])
+def test_missing_db_creates_nothing(tmp_path, capsys, cmd):
+    d = tmp_path / "nothere"
+    argv = ["--data-dir", str(d)] + [str(tmp_path / a) if a.isupper() or a.endswith(".xlsx") else a for a in cmd]
+    assert main(argv) == 2
+    assert "База не найдена" in capsys.readouterr().err
+    assert not d.exists() and not (tmp_path / "BACKUPS").exists() and not (tmp_path / "OUT.xlsx").exists()
+
+
+def test_bad_timezone_is_refused(data_dir, tmp_path, monkeypatch, capsys):
+    assert main(["demo-seed"]) == 0
+    monkeypatch.setenv("TRACKER_TZ", "Mars/Base")
+    assert main(["export-xlsx", str(tmp_path / "o.xlsx")]) == 2
+    assert "TRACKER_TZ" in capsys.readouterr().err
+
+
+def test_serve_trusts_forwarded_headers_only_from_configured_proxies(data_dir, monkeypatch):
+    import uvicorn
+
+    calls = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append(kw))
+    assert main(["serve", "--port", "18089"]) == 0
+    assert calls[-1]["forwarded_allow_ips"] == "127.0.0.1" and calls[-1]["proxy_headers"] is True
+    monkeypatch.setenv("TRACKER_FORWARDED_ALLOW_IPS", "10.1.2.3")
+    main(["serve"])
+    assert calls[-1]["forwarded_allow_ips"] == "10.1.2.3"
+    main(["serve", "--forwarded-allow-ips", "172.16.0.0/12"])
+    assert calls[-1]["forwarded_allow_ips"] == "172.16.0.0/12"

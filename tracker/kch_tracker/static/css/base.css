@@ -864,6 +864,10 @@ button.stat-tile:hover, a.stat-tile:hover { box-shadow: var(--elev-2); }
   font: 700 calc(var(--size) * .38)/1 var(--font-body); letter-spacing: 0; text-transform: uppercase;
   user-select: none;
 }
+/* on hero backgrounds an era-colored avatar can match the hero itself → light ring + soft shadow */
+.app-bar .avatar, .hero-banner .avatar, .login-card__hero .avatar, .era-card .avatar {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, .92), 0 1px 4px rgba(0, 0, 0, .35);
+}
 .avatar--xs { --size: 20px; }
 .avatar--sm { --size: 24px; }
 .avatar--lg { --size: 40px; }
