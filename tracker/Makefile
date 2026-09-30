@@ -21,9 +21,11 @@ PIP_INDEX_URL    ?=
 PIP_TRUSTED_HOST ?=
 PIP_CERT         ?=
 
+# $(if …) splits its arguments on commas: the secret's "id=…,src=…" needs $(comma)
+comma := ,
 BUILD_ARGS = $(if $(PIP_INDEX_URL),--build-arg PIP_INDEX_URL=$(PIP_INDEX_URL)) \
              $(if $(PIP_TRUSTED_HOST),--build-arg PIP_TRUSTED_HOST=$(PIP_TRUSTED_HOST)) \
-             $(if $(PIP_CERT),--secret id=pip_cert,src=$(PIP_CERT))
+             $(if $(PIP_CERT),--secret id=pip_cert$(comma)src=$(abspath $(PIP_CERT)))
 PIP_ENV    = $(if $(PIP_INDEX_URL),-e PIP_INDEX_URL=$(PIP_INDEX_URL)) \
              $(if $(PIP_TRUSTED_HOST),-e PIP_TRUSTED_HOST=$(PIP_TRUSTED_HOST)) \
              $(if $(PIP_CERT),-v $(abspath $(PIP_CERT)):/tmp/pip-ca.pem:ro -e PIP_CERT=/tmp/pip-ca.pem)
