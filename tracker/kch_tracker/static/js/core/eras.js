@@ -1,9 +1,11 @@
 /**
  * eras.js — PURE era (theme) definitions (SPEC §9, §10). No DOM, no preact.
  *
- * Each person's UI is styled after an era of their choice. The CSS variable sets
- * live in css/eras.css under [data-era="<id>"]; this module holds the metadata the
- * UI shows (picker cards, badges) and the default mapping person → era.
+ * Each person's page is styled after an era of their choice (Notion-style page presets:
+ * cover, emoji icon, page font, accent, scheme — see core/notion.js ERA_STYLES and the
+ * [data-era] cover variables in css/themes.css). This module holds the era metadata
+ * (names, years, taglines) and the default mapping person → era. Emoji here match
+ * notion.js ERA_STYLES icons (tests/js/eras.test.mjs checks it).
  *
  * ── Public API ──────────────────────────────────────────────────────────────
  *   ERA_IDS            ['debut','fearless','speaknow','red','1989','reputation','lover',
@@ -18,8 +20,7 @@
  *                        `person` may be a dict item {value, extra} or a plain name string
  *                        (then it is looked up in dicts.person).
  *
- * Swatch colors are the exact --primary / --accent / --surface values of eras.css
- * (tests/js/eras.test.mjs checks swatch[0] === --primary).
+ * Swatch colors are small representative palettes of each era (used by pickers/galleries).
  */
 
 export const ERA_IDS = Object.freeze([
@@ -29,12 +30,12 @@ export const ERA_IDS = Object.freeze([
 
 export const ERAS = Object.freeze([
   {
-    id: 'debut', name: 'Taylor Swift', year: 2006, emoji: '🎸', dark: false,
+    id: 'debut', name: 'Taylor Swift', year: 2006, emoji: '🤠', dark: false,
     tagline: 'Начало пути: бирюза, полевые цветы и первая гитара',
     swatch: ['#0F766E', '#5F7F1E', '#FFFDF6'],
   },
   {
-    id: 'fearless', name: 'Fearless', year: 2008, emoji: '💛', dark: false,
+    id: 'fearless', name: 'Fearless', year: 2008, emoji: '✨', dark: false,
     tagline: 'Золото, шампанское и смелость без оглядки',
     swatch: ['#7D5A0B', '#C9A227', '#FFFDF7'],
   },
@@ -49,7 +50,7 @@ export const ERAS = Object.freeze([
     swatch: ['#A51C30', '#6D1A2B', '#FFFCF8'],
   },
   {
-    id: '1989', name: '1989', year: 2014, emoji: '📸', dark: false,
+    id: '1989', name: '1989', year: 2014, emoji: '🕊️', dark: false,
     tagline: 'Полароиды, большой город и чистое небо',
     swatch: ['#1F6FB2', '#7EC8E3', '#FFFFFF'],
   },
@@ -84,7 +85,7 @@ export const ERAS = Object.freeze([
     swatch: ['#2B2926', '#8C7B5E', '#FBF8F1'],
   },
   {
-    id: 'showgirl', name: 'The Life of a Showgirl', year: 2025, emoji: '💃', dark: false,
+    id: 'showgirl', name: 'The Life of a Showgirl', year: 2025, emoji: '🧡', dark: false,
     tagline: 'Сцена, оранжевые софиты и мятные блёстки',
     swatch: ['#B83D0A', '#3FB59A', '#FFFFFF'],
   },

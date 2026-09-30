@@ -97,7 +97,7 @@ test('never intercepts api/*, non-GET, cross-origin, out-of-scope or SSE request
     handlers.fetch(ev);
     assert.equal(ev.responded, null, url);
   }
-  const post = fetchEvent(SCOPE + 'css/base.css', { method: 'POST' });
+  const post = fetchEvent(SCOPE + 'css/app.css', { method: 'POST' });
   handlers.fetch(post);
   assert.equal(post.responded, null);
   const sse = fetchEvent(SCOPE + 'stream', { accept: 'text/event-stream' });
@@ -135,12 +135,12 @@ test('network-first: fresh response returned and cached; offline â†’ cached copy
 test('4xx/5xx without a cached copy are passed through and not cached', async () => {
   let status = 500;
   const { handlers } = load({ fetchImpl: () => new Response('x', { status }) });
-  const ev = fetchEvent(SCOPE + 'css/base.css');
+  const ev = fetchEvent(SCOPE + 'css/app.css');
   handlers.fetch(ev);
   assert.equal((await ev.responded).status, 500);
   assert.equal(ev.waits.length, 0);
   status = 404;
-  const ev2 = fetchEvent(SCOPE + 'css/base.css');
+  const ev2 = fetchEvent(SCOPE + 'css/app.css');
   handlers.fetch(ev2);
   assert.equal((await ev2.responded).status, 404);
 });
@@ -257,7 +257,7 @@ test('install precaches the shell best-effort, skipWaiting; offline navigation â
   assert.match(name, /^kch-shell-/);
   const store = caches.stores.get(name);
   assert.ok(store.has(SCOPE + 'index.html'));
-  assert.ok(store.has(SCOPE + 'css/base.css'));
+  assert.ok(store.has(SCOPE + 'css/app.css'));
   assert.ok(store.has(SCOPE + 'vendor/preact.module.js'));
   assert.ok(store.has(SCOPE + 'js/views/backlog.js'));
   assert.ok(!store.has(SCOPE + 'js/core/actions.js'));
@@ -276,7 +276,7 @@ test('install precaches the shell best-effort, skipWaiting; offline navigation â
 
 test('install follows index.html refs and relative ES-module imports (views/components not in the list)', async () => {
   const files = {
-    '': '<!doctype html><link rel="stylesheet" href="css/base.css"><script type="module" src="js/main.js"></script>',
+    '': '<!doctype html><link rel="stylesheet" href="css/app.css"><script type="module" src="js/main.js"></script>',
     'index.html': '<!doctype html><script type="module" src="js/main.js"></script><link rel="icon" href="https://cdn.example.com/x.svg">',
     'js/main.js': [
       "import { html } from './lib/h.js';",
@@ -309,7 +309,7 @@ test('install follows index.html refs and relative ES-module imports (views/comp
   await lifecycle(handlers, 'install');
   const store = shellStore(caches);
   for (const p of ['js/views/extra-view.js', 'js/components/chip-x.js', 'js/views/lazy.js', 'js/side-effect.js',
-    'js/core/reexp.js', 'vendor/preact.module.js', 'vendor/htm.module.js', 'js/components/icons.js', 'css/base.css']) {
+    'js/core/reexp.js', 'vendor/preact.module.js', 'vendor/htm.module.js', 'js/components/icons.js', 'css/app.css']) {
     assert.ok(store.has(SCOPE + p), p);
   }
   assert.ok(!calls.fetched.some((u) => !u.startsWith(SCOPE)), 'never fetches other origins');
@@ -364,7 +364,7 @@ test('the REAL static tree: every module reachable from the shell is precached',
     }
   }
   assert.deepEqual(missing, []);
-  for (const p of ['js/core/model.js', 'js/core/reducer.js', 'js/lib/h.js', 'vendor/preact.module.js', 'vendor/hooks.module.js', 'css/eras.css']) {
+  for (const p of ['js/core/model.js', 'js/core/reducer.js', 'js/lib/h.js', 'vendor/preact.module.js', 'vendor/hooks.module.js', 'css/themes.css']) {
     assert.ok(cached.has(p), p);
   }
 });

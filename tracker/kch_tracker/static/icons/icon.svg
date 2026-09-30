@@ -1,21 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <title>КЧ Трекер</title>
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3F1868"/>
-      <stop offset=".55" stop-color="#A51C30"/>
-      <stop offset="1" stop-color="#F28A3C"/>
-    </linearGradient>
-    <radialGradient id="glow" cx=".78" cy=".22" r=".55">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".28"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <rect width="512" height="512" rx="112" fill="url(#glow)"/>
-  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M136 286 L216 366 L356 222" stroke-width="58"/>
-  </g>
-  <path fill="#FFFFFF" d="M388 70 C394 108 404 118 442 124 C404 130 394 140 388 178 C382 140 372 130 334 124 C372 118 382 108 388 70 Z"/>
-  <path fill="#FFFFFF" fill-opacity=".75" d="M146 118 C149 136 154 141 172 144 C154 147 149 152 146 170 C143 152 138 147 120 144 C138 141 143 136 146 118 Z"/>
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="#FFFFFF" stroke="#E3E2E0" stroke-width="16"/>
+  <rect x="146" y="146" width="220" height="220" rx="46" fill="none" stroke="#191919" stroke-width="34"/>
+  <path d="M196 262 L240 306 L320 218" fill="none" stroke="#191919" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

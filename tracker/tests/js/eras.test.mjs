@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ERAS, ERA_IDS, eraById, defaultEraFor, eraFor, isEraId, DEFAULT_ERA_MAP } from '../../kch_tracker/static/js/core/eras.js';
 
-const CSS = readFileSync(fileURLToPath(new URL('../../kch_tracker/static/css/eras.css', import.meta.url)), 'utf8');
+const THEMES = readFileSync(fileURLToPath(new URL('../../kch_tracker/static/css/themes.css', import.meta.url)), 'utf8');
 
 test('ERA_IDS: the 12 ids of SPEC §3, same order as backend domain.ERA_IDS', () => {
   assert.deepEqual([...ERA_IDS], ['debut', 'fearless', 'speaknow', 'red', '1989', 'reputation', 'lover', 'folklore', 'evermore', 'midnights', 'ttpd', 'showgirl']);
@@ -66,19 +66,13 @@ test('eraFor: extra.era wins (if valid), else default', () => {
   assert.equal(eraFor({ name: 'Юля' }, dicts), 'red');
 });
 
-test('every era has a [data-era] block in eras.css whose --primary matches swatch[0]', () => {
+test('era emoji match the Notion page-style icons (notion.js ERA_STYLES is the UI source)', async () => {
+  const { ERA_STYLES } = await import('../../kch_tracker/static/js/core/notion.js');
+  for (const e of ERAS) assert.equal(e.emoji, ERA_STYLES[e.id].icon, `${e.id}: emoji`);
+});
+
+test('every era has a [data-era] cover preset in themes.css', () => {
   for (const e of ERAS) {
-    const re = new RegExp(`\\[data-era="${e.id}"\\][^{]*\\{([^}]*)\\}`);
-    const m = re.exec(CSS);
-    assert.ok(m, `no CSS block for ${e.id}`);
-    const prim = /--primary:\s*(#[0-9A-Fa-f]{6})/.exec(m[1]);
-    assert.ok(prim, `${e.id}: --primary`);
-    assert.equal(prim[1].toUpperCase(), e.swatch[0], `${e.id}: swatch[0] must equal --primary`);
-    const acc = /--accent:\s*(#[0-9A-Fa-f]{6})/.exec(m[1]);
-    assert.equal(acc[1].toUpperCase(), e.swatch[1], `${e.id}: swatch[1] must equal --accent`);
-    const surf = /--surface:\s*(#[0-9A-Fa-f]{6})/.exec(m[1]);
-    assert.equal(surf[1].toUpperCase(), e.swatch[2], `${e.id}: swatch[2] must equal --surface`);
-    const dark = /color-scheme:\s*dark/.test(m[1]);
-    assert.equal(dark, e.dark, `${e.id}: color-scheme dark ⇔ era.dark`);
+    assert.ok(THEMES.includes(`[data-era="${e.id}"]`), `no [data-era="${e.id}"] block in themes.css`);
   }
 });

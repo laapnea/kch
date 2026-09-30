@@ -24,7 +24,7 @@
 /* eslint-env serviceworker */
 'use strict';
 
-const VERSION = '1.0.0-2';
+const VERSION = '1.1.0-notion-1';
 const PREFIX = 'kch-shell-';
 const CACHE = PREFIX + VERSION;
 const NETWORK_TIMEOUT_MS = 4000;
@@ -41,8 +41,10 @@ const SHELL = [
   './',
   'index.html',
   'manifest.webmanifest',
-  'css/eras.css',
-  'css/base.css',
+  'css/themes.css',
+  'css/app.css',
+  'css/shell.css',
+  'js/theme-boot.js',
   'js/main.js',
   'js/lib/h.js',
   'js/core/model.js',
@@ -55,7 +57,13 @@ const SHELL = [
   'js/core/sync.js',
   'js/core/router.js',
   'js/core/actions.js',
+  'js/core/notion.js',
+  'js/components/app.js',
   'js/components/icons.js',
+  'js/components/ui-icons.js',
+  'js/components/format.js',
+  'js/views/index.js',
+  'js/views/people.js',
   'js/views/backlog.js',
   'js/views/person.js',
   'js/views/gantt.js',
