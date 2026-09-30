@@ -460,6 +460,35 @@ def test_formula_variants_in_data_cells() -> None:
     assert warn_with(r, "Прогресс", "формула без сохранённого значения")
 
 
+@pytest.mark.parametrize("formula, expected", [
+    ('=IFERROR(__xludf.DUMMYFUNCTION("""COMPUTED_VALUE"""),"In Progress")', "In Progress"),
+    ('=IFERROR(__xludf.DUMMYFUNCTION("IFERROR(SORT(FILTER($A$5:$A$204,$A$5:$A$204<>""""),TRUE),"""")"),"Backlog")',
+     "Backlog"),
+    ('=IFERROR(__xludf.DUMMYFUNCTION("x"),"a"",""b")', 'a","b'),
+    ('=IFERROR(__xludf.DUMMYFUNCTION("x"),"""""")', '""'),
+    ('=IFERROR(__xludf.DUMMYFUNCTION("x"),"")', ""),
+    ('=IFERROR(__xludf.DUMMYFUNCTION("1+1"), -1.5e3 )', -1500),
+    ('=IFERROR(__xludf.DUMMYFUNCTION("x"),FALSE)', False),
+    ('=IF(A1="","",1)', None),
+    ('=IFERROR(__xludf.DUMMYFUNCTION("x"),A1)', None),
+    ('=IFERROR(__xludf.DUMMYFUNCTION("x"),"unterminated)', None),
+])
+def test_dummyfunction_literal(formula: str, expected) -> None:
+    got = xlsx_io._dummy_literal(formula)
+    if expected is None:
+        assert got is xlsx_io._NO_LITERAL
+    else:
+        assert got == expected and type(got) is type(expected)
+
+
+def test_dummyfunction_literal_is_linear_on_crafted_input() -> None:
+    crafted = '=IFERROR(__xludf.DUMMYFUNCTION("' + '),"' * 20000 + '"),"v")'
+    t0 = time.perf_counter()
+    assert xlsx_io._dummy_literal(crafted) == "v"
+    xlsx_io._dummy_literal('=IFERROR(__xludf.DUMMYFUNCTION(' + ')","' * 20000)
+    assert time.perf_counter() - t0 < 0.5
+
+
 def test_dict_canonicalization_and_no_config() -> None:
     r = parse_workbook(mini_workbook([
         {"ID": "T-1", "Задача": "a", "Статус": "done", "Стрим": "кч  мм", "Ответственный": "Аида"},
