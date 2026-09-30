@@ -114,7 +114,7 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
   will-change: transform;
   font-family: var(--font-default);
 }
-.kb-ghost .board-card-menu { display: none; }
+.kb-ghost .board-card-menu, .board.is-dragging .board-card-menu { display: none; }
 .board-drop { flex: none; animation: kch-fade var(--dur-fast) ease; }
 
 /* ── «+ Новая» composer, «Показать все» ──────────────────────────────────────────────────────────── */

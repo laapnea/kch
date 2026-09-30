@@ -3,7 +3,7 @@
  * and uses ONLY tokens of themes.css, so it is right in light, dark and inside any era ThemeScope.
  *
  * Structure (one scroll container for both axes):
- *   .tl(.has-table .tl--day|week|month .tl--embedded .is-dragging)
+ *   .tl(.has-table .tl--day|week|month .tl--embedded .is-dragging .is-resizing)
  *     .tl-controls  title · «Без сроков · N» · scale ▾ · ‹ Сегодня › · switch «Показать таблицу»
  *     .tl-body (bleeds to the right frame edge like the table) > .tl-scroll > .tl-inner (flex)
  *       .tl-left-table (sticky left) > .tl-left-head (sticky top) + .tl-left-body > .tl-left-row (translateY)
@@ -53,6 +53,8 @@
   min-height: 100%;
 }
 .tl.is-dragging, .tl.is-dragging * { cursor: grabbing !important; }
+.tl.is-resizing, .tl.is-resizing * { cursor: ew-resize !important; }
+.tl .tl-bar-handle { cursor: ew-resize; }
 
 /* ── left property table (sticky) ─────────────────────────────────────────── */
 .tl .tl-left-table {
@@ -246,7 +248,7 @@
 .tl .tl-bar-handle--start::after { left: 3px; }
 .tl .tl-bar-handle--end { right: 0; }
 .tl .tl-bar-handle--end::after { right: 3px; }
-.tl .tl-bar.is-dragging .tl-bar-handle { opacity: 1; }
+.tl.is-resizing .tl-bar.is-dragging .tl-bar-handle { opacity: 1; }
 @media (hover: none) { .tl .tl-bar-handle { display: none; } }
 
 .tl .tl-milestone { cursor: grab; outline: none; }
@@ -339,7 +341,7 @@
 /* nothing dated under these filters */
 .tl-empty {
   position: absolute;
-  inset: var(--tl-head) 0 0 0;
+  inset: var(--tl-head) 0 0 var(--tl-left-w);   /* over the grid, right of the sticky table */
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -350,9 +352,10 @@
   color: var(--text-muted);
   font-size: var(--fs-sm);
   pointer-events: none;
-  z-index: 3;
+  z-index: 5;
 }
 .tl-empty-title { color: var(--text); font-weight: 500; }
+.tl-empty > * { max-width: 380px; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--bg); }   /* readable over the grid lines */
 .tl-empty .empty-action { pointer-events: auto; margin-top: 6px; }
 
 /* ── hover card (portal) ──────────────────────────────────────────────────── */

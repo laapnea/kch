@@ -820,7 +820,8 @@ export function Board({
     return n;
   });
 
-  const lanesMode = !!laneField;
+  // sub-groups need at least one lane; an empty board (no tasks at all) falls back to the plain columns
+  const lanesMode = !!laneField && board.lanes.length > 0;
   const dropHiddenCol = drag && drag.over && drag.over.hidden ? drag.over.col : null;
   const closeComposer = (reason) => {
     if (reason === 'escape' && composer) focusAdd.current = { lane: composer.lane, col: composer.col };
@@ -838,7 +839,10 @@ export function Board({
 
   let content;
   if (!lanesMode) {
-    const lane = board.lanes[0];
+    const lane = board.lanes[0] || {
+      value: null, label: '', total: 0,
+      cells: Object.fromEntries(board.columns.map((c) => [c.value, { tasks: [], total: 0, more: 0, mode: c.final ? 'final' : 'page', nextHidden: null }])),
+    };
     content = board.columns.map((col) => {
       const { cls, body } = Cell({ lane, col, cell: lane.cells[col.value], ...cellProps });
       return html`<section key=${col.value} class=${cls} data-drop-col=${col.value} data-col=${col.value}

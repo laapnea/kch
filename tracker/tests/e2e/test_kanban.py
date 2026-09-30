@@ -26,7 +26,7 @@ from urllib.parse import quote
 
 import pytest
 
-from .helpers import DESKTOP, MOBILE, js_function, no_horizontal_scroll, shot, wait_js
+from .helpers import MOBILE, js_function, no_horizontal_scroll, shot, wait_js
 
 pytestmark = pytest.mark.e2e
 
@@ -605,6 +605,7 @@ def test_two_simultaneous_drops_end_in_one_clean_state(server, users):
     text = pb.locator(".conflict-dialog").inner_text()
     assert f"Задачу {tid} уже изменили" in text and "Статус" in text
     wait_col(pb, tid, "Review")
+    snap(pb, "board-conflict-simultaneous")
     assert api.task(tid)["status"] == "Review"
     # he insists → his value wins everywhere
     pb.get_by_role("button", name="Перезаписать моим").click()
@@ -742,3 +743,24 @@ def test_screenshots_dark_mobile_and_era_pages(server, user):
     page = era.goto("#/people/" + quote("Аида") + "?view=board")
     page.wait_for_selector(".board .board-card", timeout=20000)
     snap(page, "board-era-lover")
+
+
+def test_empty_database_board_with_subgroups(server_factory, user):
+    srv = server_factory(demo=False)
+    u = board_user(user, srv=srv)
+    u.context.add_init_script("localStorage.setItem('kch_board_view', JSON.stringify({main: {sub: 'owner'}}))")
+    page = open_board(u, cards=False)
+    page.wait_for_selector(".board > section.board-col", timeout=15000)
+    api = srv.api("Аида")
+    # no tasks → no lanes: the plain columns (active statuses, all empty) with «+ Новая»
+    cols = js(page, "() => [...document.querySelectorAll('.board > section.board-col')].map((c) => c.dataset.col)")
+    assert cols == api.dict_values("status")
+    assert all(x == "0" for x in page.locator(".board-col-count").all_inner_texts())
+    column(page, "Backlog").locator(".board-add").click()
+    page.locator(".board-composer textarea").type("Первая задача")
+    page.keyboard.press("Enter")
+    t = wait_task_titled(api, "Первая задача")
+    assert t["status"] == "Backlog" and t["owner"] is None
+    # the first task brings the sub-groups: one «Без исполнителя» lane
+    page.wait_for_selector(f'.board-lane[data-lane="{NONE}"] .board-card[data-task-id="{t["id"]}"]', timeout=10000)
+    assert "Без исполнителя" in page.locator(".board-lane-head").inner_text()

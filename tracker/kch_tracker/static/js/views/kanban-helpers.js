@@ -98,11 +98,6 @@ function statusValue(t) {
   return v == null || v === '' ? NONE : v;
 }
 
-function laneValue(t, field) {
-  const v = t && t[field];
-  return v == null || v === '' ? NONE : v;
-}
-
 function fillCell(list, final, key, { expanded, finalLimit, pageSize }) {
   const sorted = list.slice().sort(byRank);
   const total = sorted.length;

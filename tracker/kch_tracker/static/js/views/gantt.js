@@ -604,7 +604,6 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onCancel, true);
       window.removeEventListener('keydown', onKey, true);
-      if (rootRef.current) rootRef.current.classList.remove('is-dragging');
       setDrag(null);
     };
     const activate = (d) => {
@@ -614,7 +613,6 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
       setHover(null);
       setGhost(null);
       try { if (d.el && d.el.setPointerCapture) d.el.setPointerCapture(d.pointerId); } catch (e) { /* ignore */ }
-      if (rootRef.current) rootRef.current.classList.add('is-dragging');
       setDrag({ id: d.id, mode: d.mode, delta: 0 });
     };
     const commit = (d) => {
@@ -829,7 +827,8 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
     key: k, label: H.TL_SCALES[k].label, radio: true, checked: k === scale, selected: k === scale, onSelect: () => changeScale(k),
   }));
 
-  return html`<div ref=${rootRef} class=${['tl', 'tl--' + scale, tableOn && 'has-table', embedded && 'tl--embedded'].filter(Boolean).join(' ')}
+  return html`<div ref=${rootRef} class=${['tl', 'tl--' + scale, tableOn && 'has-table', embedded && 'tl--embedded',
+      drag && (drag.mode === 'move' ? 'is-dragging' : 'is-resizing')].filter(Boolean).join(' ')}
       onClick=${onClick} data-scale=${scale}>
     <div class="tl-controls">
       <span class="tl-title">${title}</span>
