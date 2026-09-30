@@ -9,7 +9,7 @@ import io
 import re
 import sys
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import openpyxl
@@ -636,7 +636,8 @@ def test_export_validations(exported) -> None:
         assert dv.type == "list" and dv.allow_blank
         m = re.fullmatch(r"'Справочники'!\$([A-Z]+)\$(\d+):\$([A-Z]+)\$(\d+)", dv.formula1)
         assert m, dv.formula1
-        c1, r1, _c2, r2 = m.group(1), int(m.group(2)), m.group(3), int(m.group(4))
+        c1, r1, r2 = m.group(1), int(m.group(2)), int(m.group(4))
+        assert m.group(3) == c1
         assert [d[f"{c1}{r}"].value for r in range(r1, r2 + 1)] == expect
         assert str(dv.sqref).startswith(f"{col}2:{col}")
 

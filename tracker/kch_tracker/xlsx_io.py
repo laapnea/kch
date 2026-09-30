@@ -125,14 +125,11 @@ _HEADER_SEARCH_ROWS = 5
 _TRUE_STRINGS = frozenset({"true", "истина", "да", "yes", "y", "1", "x", "✓", "✔", "+", "v"})
 _FINAL_GUESS = frozenset({"done", "cancelled", "canceled", "готово", "выполнено", "отменено", "отменена"})
 
-_PERSON_TITLE_RE = re.compile(r"^\s*Исполнитель\s*:\s*(.+?)\s*$")
+_PERSON_TITLE_RE = re.compile(r"^\s*Исполнитель\s*:(.*)$", re.S)
 _TASK_ID_RE = re.compile(r"^T-(\d+)$")
 _LOOSE_ID_RE = re.compile(r"^[TtТт]\s*[-–—_]?\s*(\d+)$")
-_DUMMY_RE = re.compile(
-    r'^=\s*IFERROR\(\s*__xludf\.DUMMYFUNCTION\(.*\)\s*,\s*'
-    r'("(?:[^"]|"")*"|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|TRUE|FALSE)\s*\)\s*$',
-    re.S | re.I,
-)
+_DUMMY_PREFIX_RE = re.compile(r"^=\s*IFERROR\(\s*__xludf\.DUMMYFUNCTION\(", re.I)
+_SCALAR_LITERAL_RE = re.compile(r"^(?:[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|TRUE|FALSE)$", re.I)
 _HYPERLINK_RE = re.compile(r'^=\s*HYPERLINK\(\s*"((?:[^"]|"")*)"', re.I)
 _HEX_RE = re.compile(r"^[0-9A-Fa-f]+$")
 
@@ -177,6 +174,46 @@ def _sheet_key(name: str) -> str:
     return re.sub(r"^[^\wА-Яа-яЁё]+", "", name).strip().casefold()
 
 
+_NO_LITERAL = object()
+
+
+def _dummy_literal(formula: str) -> Any:
+    """Cached value of a Google export formula ``=IFERROR(__xludf.DUMMYFUNCTION(...),<literal>)``.
+
+    The literal (string with "" escapes, number, TRUE/FALSE) is the last IFERROR argument; it is
+    found by one backward scan (linear time even for crafted formulas). → value or _NO_LITERAL."""
+    if not _DUMMY_PREFIX_RE.match(formula):
+        return _NO_LITERAL
+    body = formula.rstrip()
+    if not body.endswith(")"):
+        return _NO_LITERAL
+    body = body[:-1].rstrip()
+    if body.endswith('"'):
+        i = len(body) - 2
+        while i >= 0:
+            if body[i] == '"':
+                if i > 0 and body[i - 1] == '"':
+                    i -= 2               # escaped quote ("")
+                    continue
+                break                    # opening quote
+            i -= 1
+        if i < 0:
+            return _NO_LITERAL
+        tok, head = body[i:], body[:i]
+    else:
+        head, _sep, tok = body.rpartition(",")
+        tok = tok.strip()
+        if not _sep or not _SCALAR_LITERAL_RE.match(tok):
+            return _NO_LITERAL
+        head += ","
+    head = head.rstrip()
+    if not head.endswith(","):
+        return _NO_LITERAL
+    if not head[:-1].rstrip().endswith(")"):
+        return _NO_LITERAL
+    return _literal(tok)
+
+
 def _literal(tok: str) -> Any:
     if tok.startswith('"'):
         return tok[1:-1].replace('""', '"')
@@ -196,10 +233,8 @@ def _cell_raw(cell: Any) -> Any:
     if isinstance(v, ArrayFormula):
         return None  # spilled array formula: the value lives in the other cells / is computed
     if getattr(cell, "data_type", None) == "f" and isinstance(v, str):
-        m = _DUMMY_RE.match(v)
-        if m:
-            return _literal(m.group(1))
-        return _Formula(v)
+        lit = _dummy_literal(v)
+        return _Formula(v) if lit is _NO_LITERAL else lit
     return v
 
 
@@ -840,8 +875,8 @@ def parse_workbook(src: str | Path | bytes | BinaryIO, *, tz: str = "Europe/Mosc
             if person is None:
                 for v in (_head_rows(ws, 1) or [[]])[0]:
                     m = _PERSON_TITLE_RE.match(v) if isinstance(v, str) else None
-                    if m:
-                        person = m.group(1)
+                    if m and m.group(1).strip():
+                        person = m.group(1).strip()
                         break
             if person is None:
                 ignored.append(n)
