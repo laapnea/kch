@@ -163,3 +163,123 @@ def test_serve_trusts_forwarded_headers_only_from_configured_proxies(data_dir, m
     assert calls[-1]["forwarded_allow_ips"] == "10.1.2.3"
     main(["serve", "--forwarded-allow-ips", "172.16.0.0/12"])
     assert calls[-1]["forwarded_allow_ips"] == "172.16.0.0/12"
+
+
+# ─── hardening ───────────────────────────────────────────────────────────────
+
+def test_serve_configures_app_logging(data_dir, monkeypatch, capsys):
+    """The app's own loggers (kch_tracker.*) get a handler under `serve`; level = TRACKER_LOG_LEVEL."""
+    import uvicorn
+
+    calls = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append(kw))
+    assert main(["serve"]) == 0
+    cfg = calls[-1]["log_config"]
+    assert calls[-1]["log_level"] == "info"
+    app_logger = cfg["loggers"]["kch_tracker"]
+    assert app_logger["level"] == "INFO" and app_logger["propagate"] is False
+    assert all(h in cfg["handlers"] for h in app_logger["handlers"])
+    assert {"uvicorn", "uvicorn.error", "uvicorn.access"} <= set(cfg["loggers"])  # uvicorn's own config kept
+    for value, level in (("warning", "WARNING"), ("Debug", "DEBUG"), ("warn", "WARNING"), ("", "INFO")):
+        monkeypatch.setenv("TRACKER_LOG_LEVEL", value)
+        assert main(["serve"]) == 0
+        assert calls[-1]["log_config"]["loggers"]["kch_tracker"]["level"] == level
+        assert calls[-1]["log_level"] == level.lower()
+    monkeypatch.setenv("TRACKER_LOG_LEVEL", "loud")
+    n = len(calls)
+    assert main(["serve"]) == 2 and len(calls) == n
+    assert "TRACKER_LOG_LEVEL" in capsys.readouterr().err
+
+
+def test_serve_process_logs_app_lines_without_secrets(tmp_path):
+    """Real `python -m kch_tracker serve`: the app's startup lines reach the process output
+    (terminal / docker logs / journald); the password, secret and cookies never do."""
+    import signal
+    import time
+
+    import httpx
+
+    from tests.conftest import free_port
+
+    password, secret = "pw-Секрет-417", "secret-" + "k" * 40
+    port = free_port()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TRACKER_")}
+    env.update(TRACKER_DATA_DIR=str(tmp_path / "data"), TRACKER_SECRET=secret, TRACKER_PASSWORD=password,
+               TRACKER_LOG_LEVEL="info", PYTHONPATH=str(ROOT), PYTHONUNBUFFERED="1")
+    proc = subprocess.Popen([sys.executable, "-m", "kch_tracker", "serve", "--host", "127.0.0.1",
+                             "--port", str(port)], cwd=str(ROOT), env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    cookie = None
+    try:
+        base = f"http://127.0.0.1:{port}"
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                if httpx.get(base + "/api/health", timeout=1).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            assert time.monotonic() < deadline and proc.poll() is None, "server did not start"
+            time.sleep(0.1)
+        with httpx.Client(base_url=base, timeout=10) as c:
+            assert c.post("/api/login", json={"name": "Иван", "password": "wrong"}).status_code == 401
+            assert c.post("/api/login", json={"name": "Иван", "password": password}).status_code == 200
+            cookie = c.cookies["kch_session"]
+            assert c.get("/api/me").status_code == 200
+            assert c.post("/api/logout", json={}).status_code == 200
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    text = out.decode("utf-8", "replace")
+    assert "kch_tracker.api: КЧ Трекер" in text, text          # the app's own INFO line
+    assert "пароль задан" in text and "Application startup complete" in text, text
+    for leaked in (password, secret, cookie, cookie.split(".")[-1]):
+        assert leaked not in text, leaked
+
+
+def test_backup_files_are_private(data_dir, tmp_path):
+    assert main(["demo-seed"]) == 0
+    old = os.umask(0o022)  # a permissive umask must not leak the backup
+    try:
+        bdir = tmp_path / "backups"
+        assert main(["backup", str(bdir)]) == 0
+        assert main(["backup", str(bdir)]) == 0  # same second → suffixed name, also private
+        files = sorted(bdir.glob("tracker-*.sqlite3"))
+        assert len(files) == 2
+        for f in files:
+            assert (f.stat().st_mode & 0o777) == 0o600, oct(f.stat().st_mode)
+        assert not list(bdir.glob("*-journal"))
+    finally:
+        os.umask(old)
+
+
+def test_failed_backup_leaves_no_file(tmp_path):
+    bad = tmp_path / "not-a-db.sqlite3"
+    bad.write_bytes(b"this is not a database" * 100)
+    bdir = tmp_path / "b"
+    with pytest.raises(sqlite3.DatabaseError):
+        db.backup(bad, bdir)
+    assert list(bdir.iterdir()) == []
+
+
+def test_deploy_files_document_settings_and_keep_proxy_trust_safe():
+    """Every TRACKER_* setting is in .env.example; docker compose may trust any proxy ("*")
+    only while the published port is bound to 127.0.0.1."""
+    import re
+
+    config_src = (ROOT / "kch_tracker" / "config.py").read_text(encoding="utf-8")
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    names = set(re.findall(r'"(TRACKER_[A-Z_]+)"', config_src))
+    assert {"TRACKER_FORWARDED_ALLOW_IPS", "TRACKER_LOG_LEVEL", "TRACKER_DEV_PAGES"} <= names
+    for name in names:
+        assert name in env_example, name
+        assert name in config_src.split('"""')[1], f"{name} missing from the config.py docstring"
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    live = [ln.split("#", 1)[0] for ln in compose.splitlines() if not ln.lstrip().startswith("#")]
+    trust = [ln for ln in live if "TRACKER_FORWARDED_ALLOW_IPS" in ln]
+    if any("*" in ln for ln in trust):
+        ports = [ln.strip() for ln in live if re.match(r'\s*-\s*"?[\d.:]+:\d+"?\s*$', ln)]
+        assert ports and all(p.lstrip('- "').startswith("127.0.0.1:") for p in ports), ports

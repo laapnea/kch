@@ -41,10 +41,20 @@ services:
     container_name: kch-tracker
     restart: unless-stopped
     env_file: .env
+    environment:
+      # Доверять X-Forwarded-For/-Proto от nginx хоста. Из контейнера nginx виден
+      # не с 127.0.0.1 (значение по умолчанию), а с адреса шлюза docker-сети
+      # (172.x.0.1 — меняется), поэтому здесь «*». Это безопасно ТОЛЬКО пока порт
+      # ниже опубликован на 127.0.0.1: до трекера тогда достучатся лишь процессы
+      # этого сервера (nginx). Открываете порт наружу ("8080:8080") — задайте в
+      # .env TRACKER_FORWARDED_ALLOW_IPS=<адрес прокси> (или 127.0.0.1), иначе
+      # любой клиент подделает свой IP и схему https.
+      TRACKER_FORWARDED_ALLOW_IPS: "${TRACKER_FORWARDED_ALLOW_IPS:-*}"
     ports:
       # Только localhost: снаружи трекер открывает nginx с HTTPS (deploy/nginx.conf).
       # Открыть напрямую без nginx (только в доверенной сети, без HTTPS PWA на
-      # телефоне не установится): "8080:8080" или "0.0.0.0:8080:8080".
+      # телефоне не установится): "8080:8080" или "0.0.0.0:8080:8080" — и тогда
+      # смените TRACKER_FORWARDED_ALLOW_IPS (см. environment выше).
       - "127.0.0.1:8080:8080"
     volumes:
       - ./data:/data          # база tracker.sqlite3 (+ -wal/-shm) и secret.key

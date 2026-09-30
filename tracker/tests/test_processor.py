@@ -94,7 +94,8 @@ async def test_update_apply_skip_conflict_partial_force(proc):
     r = await proc.submit(upd(t["id"], "status", "Backlog", "Review"), "Аида", False)
     assert r["result"] == "conflict" and r["event"] is None and r["task"]["version"] == 2
     assert r["conflicts"] == [{"field": "status", "yours": "Review", "theirs": "In Progress",
-                               "by": "Андрей", "at": r["task"]["updated_at"]}]
+                               "by": "Андрей", "at": r["task"]["updated_at"],
+                               "field_by": "Андрей", "field_at": r["task"]["updated_at"]}]
     # partial: one field applies, one conflicts
     r = await proc.submit(new_cmd("task.update", task_id=t["id"], changes={
         "comment": {"from": "c0", "to": "c1"}, "status": {"from": "Backlog", "to": "Review"}}), "Аида", False)
@@ -109,6 +110,88 @@ async def test_update_apply_skip_conflict_partial_force(proc):
     assert r["result"] == "conflict"
     r = await proc.submit(new_cmd("task.update", task_id=t["id"], changes={"comment": {"to": "c2"}}, force=True), "Аида", False)
     assert r["result"] == "applied" and r["task"]["comment"] == "c2"
+
+
+async def test_conflict_names_who_changed_each_field(proc):
+    """field_by/field_at = the author/time of the latest change of THAT field; by/at stay
+    the task's last updater (compatibility)."""
+    t = await create(proc, "Аида", title="T", comment="c0", stream="КЧ МК")
+    r_status = await proc.submit(upd(t["id"], "status", "Backlog", "In Progress"), "Андрей", False)
+    r_comment = await proc.submit(upd(t["id"], "comment", "c0", "c1"), "Катя", False)
+    r_last = await proc.submit(upd(t["id"], "priority", None, "1 - Высокий"), "Иван", False)
+    assert r_last["result"] == "applied"
+    r = await proc.submit(new_cmd("task.update", task_id=t["id"], changes={
+        "status": {"from": "Backlog", "to": "Review"},     # changed by Андрей
+        "comment": {"from": "c0", "to": "c2"},             # changed by Катя
+        "stream": {"from": None, "to": "КЧ ММ"},           # never changed: set at creation by Аида
+    }), "Юля", False)
+    assert r["result"] == "conflict"
+    by_field = {c["field"]: c for c in r["conflicts"]}
+    for c in r["conflicts"]:  # compatibility: the task's last change
+        assert (c["by"], c["at"]) == ("Иван", r_last["task"]["updated_at"])
+    assert (by_field["status"]["field_by"], by_field["status"]["field_at"]) == ("Андрей", r_status["event"]["ts"])
+    assert (by_field["comment"]["field_by"], by_field["comment"]["field_at"]) == ("Катя", r_comment["event"]["ts"])
+    assert (by_field["stream"]["field_by"], by_field["stream"]["field_at"]) == ("Аида", t["created_at"])
+    assert by_field["status"]["theirs"] == "In Progress" and by_field["stream"]["theirs"] == "КЧ МК"
+    # the latest change of the field wins; a partial result carries them too
+    r2 = await proc.submit(upd(t["id"], "status", "In Progress", "Blocked"), "Соня", False)
+    r = await proc.submit(new_cmd("task.update", task_id=t["id"], changes={
+        "status": {"from": "In Progress", "to": "Done"}, "jira": {"from": None, "to": "J-1"}}), "Юля", False)
+    assert r["result"] == "partial"
+    assert r["conflicts"] == [{"field": "status", "yours": "Done", "theirs": "Blocked",
+                               "by": "Соня", "at": r2["task"]["updated_at"],
+                               "field_by": "Соня", "field_at": r2["event"]["ts"]}]
+
+
+async def test_conflict_field_author_after_import_and_rename(proc, settings):
+    # events of a previous incarnation of the id (before import.replace) do not count
+    t = await create(proc, "Аида", title="old")
+    await proc.submit(upd(t["id"], "status", "Backlog", "Review"), "Андрей", False)
+    await proc.submit_internal("import.replace", {"tasks": [
+        {"id": t["id"], "title": "imported", "status": "Backlog", "stream": "КЧ МК"}], "dicts": {}}, "Иван")
+    r = await proc.submit(upd(t["id"], "status", "Review", "Done"), "Катя", False)
+    c = r["conflicts"][0]
+    assert r["result"] == "conflict" and c["theirs"] == "Backlog"
+    imported = r["task"]
+    assert imported["created_by"] is None  # the sheet has no author → null
+    assert (c["field_by"], c["field_at"]) == (None, imported["created_at"]) == (c["by"], c["at"])
+    # a dictionary rename rewrites the field: its author is the renamer
+    rn = await proc.submit(new_cmd("dict.rename", kind="stream", old="КЧ МК", new="КЧ МК2"), "Аида", True)
+    assert rn["result"] == "applied"
+    r = await proc.submit(upd(t["id"], "stream", "КЧ МК", "КЧ ММ"), "Катя", False)
+    c = r["conflicts"][0]
+    assert r["result"] == "conflict" and c["theirs"] == "КЧ МК2"
+    assert (c["field_by"], c["field_at"]) == ("Аида", rn["event"]["ts"])
+
+
+def test_last_field_changes_without_json1(settings):
+    """SQLite without JSON1 (json_type missing / failing): same answer from a Python scan."""
+    db.init_db(settings.db_path)
+    conn = db.connect(settings.db_path)
+    try:
+        with db.write_tx(conn):
+            for i, (actor, changes) in enumerate([("Аида", {"status": ["a", "b"]}),
+                                                  ("Катя", {"comment": [None, "x"], "status": ["b", "c"]}),
+                                                  ("Иван", {"owner": [None, "Иван"]})]):
+                db.insert_event(conn, ts=f"2026-01-0{i + 1}T00:00:00.000Z", actor=actor, type="task.updated",
+                                entity_id="T-1", version=i + 2, payload={"changes": changes, "task": {}},
+                                cmd_id=None, result="applied")
+            db.insert_event(conn, ts="2026-01-09T00:00:00.000Z", actor="Соня", type="task.updated",
+                            entity_id="T-2", version=2, payload={"changes": {"status": [1, 2]}},
+                            cmd_id=None, result="applied")
+        fields = ["status", "comment", "owner", "deadline"]
+        expected = {"status": ("Катя", "2026-01-02T00:00:00.000Z"), "comment": ("Катя", "2026-01-02T00:00:00.000Z"),
+                    "owner": ("Иван", "2026-01-03T00:00:00.000Z")}
+        assert db.last_field_changes(conn, "T-1", fields) == expected
+
+        def broken(*args):
+            raise RuntimeError("no JSON1 here")
+        conn.create_function("json_type", 2, broken)  # overrides the built-in
+        assert db.last_field_changes(conn, "T-1", fields) == expected
+        with pytest.raises(ValueError):
+            db.last_field_changes(conn, "T-1", ["status'"])  # never a free-form JSON path
+    finally:
+        conn.close()
 
 
 async def test_update_normalizes_before_compare(proc):

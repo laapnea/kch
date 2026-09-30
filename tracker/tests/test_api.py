@@ -105,6 +105,40 @@ async def test_session_signing():
     assert verify_session("k", old) is None
 
 
+async def test_session_tokens_are_unique_and_legacy_tokens_still_verify():
+    """Each login is its own session (logout closes only ITS streams), even within one second;
+    cookies issued before the nonce was added ("name|issued") keep working."""
+    from kch_tracker.auth import _b64e, _mac, session_fingerprint
+
+    now = int(time.time())
+    t1, t2 = sign_session("k", "Аида", issued=now), sign_session("k", "Аида", issued=now)
+    assert t1 != t2 and verify_session("k", t1) == verify_session("k", t2) == "Аида"
+    assert session_fingerprint(t1) != session_fingerprint(t2) and session_fingerprint(None) is None
+    assert t1 not in session_fingerprint(t1)  # a hash, not the cookie
+    for name in ("Аида", "a|b", "x|#y", "7"):
+        payload = f"{name}|{now}".encode()
+        assert verify_session("k", f"{_b64e(payload)}.{_mac('k', payload)}") == name
+        assert verify_session("k", sign_session("k", name)) == name
+
+
+def test_session_tag_only_for_cookie_sessions(settings_factory):
+    """Streams are tagged with a hash of the cookie; an SSO-header identity has no cookie session."""
+    from starlette.requests import Request
+
+    from kch_tracker.auth import Auth, PeopleCache, session_fingerprint
+
+    def req(headers: dict) -> Request:
+        return Request({"type": "http", "headers": [(k.lower().encode("latin-1"), v.encode("latin-1"))
+                                                    for k, v in headers.items()]})
+    cookie = {"cookie": f"{COOKIE_NAME}=abc.def"}
+    s = settings_factory(auth_header="X-Remote-User")
+    auth = Auth(s, PeopleCache(s.db_path))
+    assert auth.session_tag(req(cookie)) == session_fingerprint("abc.def")
+    assert auth.session_tag(req({**cookie, "X-Remote-User": "a.arslanova"})) is None
+    s = settings_factory()
+    assert Auth(s, PeopleCache(s.db_path)).session_tag(req({})) is None
+
+
 async def test_tampered_cookie_and_inactive_person(asgi):
     app, c = await asgi()
     c.cookies.set(COOKIE_NAME, sign_session("wrong-secret", "Аида"))
@@ -383,6 +417,50 @@ async def test_static_serving(asgi, tmp_path, monkeypatch):
     assert_security_headers(r)
 
 
+def _dev_static(tmp_path):
+    root = tmp_path / "static"
+    for d in ("dev", "js/dev", "js/core"):
+        (root / d).mkdir(parents=True)
+    (root / "index.html").write_text("<!doctype html><title>x</title>", encoding="utf-8")
+    (root / "dev" / "sync.html").write_text("<!doctype html><title>harness</title>", encoding="utf-8")
+    (root / "dev" / "gallery.html").write_text("<!doctype html><title>gallery</title>", encoding="utf-8")
+    (root / "js" / "dev" / "sync-harness.js").write_text("export {}", encoding="utf-8")
+    (root / "js" / "core" / "store.js").write_text("export {}", encoding="utf-8")
+    (root / "alias").symlink_to(root / "dev", target_is_directory=True)
+    return root
+
+
+DEV_PATHS = ("/dev/sync.html", "/dev/gallery.html", "/js/dev/sync-harness.js", "/DEV/sync.html",
+             "/Js/Dev/sync-harness.js", "/dev//sync.html", "/alias/sync.html")
+
+
+async def test_dev_pages_hidden_in_production(asgi, tmp_path, monkeypatch):
+    """static/dev/* (gallery, sync harness…) and js/dev/* are 404 unless demo mode / TRACKER_DEV_PAGES."""
+    monkeypatch.setattr(api_mod, "STATIC_DIR", _dev_static(tmp_path))
+    _, c = await asgi()
+    for path in DEV_PATHS + ("/dev/", "/dev", "/js/dev/"):
+        r = await c.get(path)
+        assert r.status_code == 404, path
+        assert_security_headers(r)
+    for path in ("/", "/index.html", "/js/core/store.js"):  # the app itself is unaffected
+        assert (await c.get(path)).status_code == 200, path
+
+
+@pytest.mark.parametrize("how", ["demo", "dev_pages", "env_demo", "env_dev_pages"])
+async def test_dev_pages_served_in_demo_or_on_request(asgi, tmp_path, monkeypatch, how):
+    monkeypatch.setattr(api_mod, "STATIC_DIR", _dev_static(tmp_path))
+    if how.startswith("env_"):
+        monkeypatch.setenv("TRACKER_DEMO" if how == "env_demo" else "TRACKER_DEV_PAGES", "1")
+        app, c = await asgi()
+    else:
+        app, c = await asgi(**{how: True})
+    assert app.state.settings.dev_pages_enabled
+    for path in ("/dev/sync.html", "/dev/gallery.html", "/js/dev/sync-harness.js", "/alias/sync.html"):
+        r = await c.get(path)
+        assert r.status_code == 200, path
+        assert r.headers["cache-control"] == "no-cache"
+
+
 async def test_placeholder_when_frontend_missing(asgi, tmp_path, monkeypatch):
     monkeypatch.setattr(api_mod, "STATIC_DIR", tmp_path / "empty")
     _, c = await asgi()
@@ -582,3 +660,21 @@ async def test_real_xlsx_import_with_poisoned_cells(asgi, tmp_path):
     ids = {t["id"] for t in boot.json()["tasks"]}
     assert "T-1" not in ids and "T-81" in ids and "T-99999999999999999999" not in ids
     assert (await c.get("/api/events", params={"since": 0})).status_code == 200
+
+
+async def test_startup_log_lines_never_contain_secrets(asgi, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="kch_tracker")
+    await asgi(password="pw-секрет-9", secret="s" * 40, admins="Аида")
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "пароль задан" in text and "администраторы: Аида" in text
+    assert "pw-секрет-9" not in text and "s" * 40 not in text
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    caplog.clear()
+    await asgi()  # no password, no SSO, not demo → a warning for the admin
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("TRACKER_PASSWORD не задан" in w for w in warnings), warnings
+    caplog.clear()
+    await asgi(demo=True)  # demo: expected, no warning
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

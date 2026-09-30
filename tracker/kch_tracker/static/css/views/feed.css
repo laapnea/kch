@@ -1,0 +1,71 @@
+/*
+ * views/feed.css — «Лента» (views/feed.js), on top of the app.css .feed* classes (Notion «Обновления»).
+ * Tokens from themes.css only; correct in light, dark and inside era scopes.
+ */
+
+.feed-page .page-body { font-family: var(--font-default); }
+
+.feed-filters { margin: 4px 0 6px; padding: 0; min-height: 0; }
+.feed-filters .pill { font-family: var(--font-default); }
+.feed-filters .pill--reset { margin-left: 0; }
+
+.feed { max-width: none; }
+.feed-group + .feed-group { margin-top: 6px; }
+.feed-day {
+  margin: 0;
+  padding: 18px 8px 6px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.feed-item { padding: 10px 8px; }
+.feed-item.is-clickable { cursor: pointer; }
+.feed-item .avatar--xl { margin-top: -2px; }
+.feed-item .feed-system-icon { width: 32px; height: 32px; line-height: 30px; font-size: 20px; }
+
+.feed-line { color: var(--text); overflow-wrap: anywhere; }
+.feed-verb { color: var(--text); }
+.feed-target { color: var(--text); text-align: left; }
+.feed-target-id { color: var(--text-muted); font-weight: 400; }
+.feed-target--gone { text-decoration: line-through; text-decoration-color: var(--text-faint); color: var(--text-muted); cursor: default; }
+.feed-line .feed-time { display: inline-block; margin-left: 2px; }
+
+.feed-changes { gap: 4px; margin-top: 6px; }
+.feed-change { min-height: 22px; color: var(--text-muted); line-height: 1.4; }
+.feed-change-label { color: var(--text-muted); }
+.feed-change-note { color: var(--text-muted); }
+.feed-change--props { gap: 4px 6px; }
+.feed-arrow { flex: none; color: var(--text-faint); }
+.feed-empty { color: var(--text-faint); font-style: italic; }
+.feed-meta { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--fs-xs); }
+.feed-meta .ui-icon { color: var(--text-faint); }
+.feed-text { overflow-wrap: anywhere; }
+.feed-change--text { display: block; }
+.feed-change--text .feed-arrow { display: inline-block; vertical-align: -2px; }
+
+/* old values: struck through and faded — tags and person chips keep their colors */
+.feed .tag.diff-old { text-decoration: line-through; text-decoration-color: currentColor; opacity: .62; }
+.feed .person-chip.diff-old { opacity: .55; }
+.feed .person-chip.diff-old .person-chip-name { text-decoration: line-through; }
+.feed .tag.is-inactive { opacity: .55; }
+.feed .person-chip { font-size: var(--fs-sm); }
+
+.feed-more { display: flex; justify-content: center; align-items: center; min-height: 44px; margin: 12px 0 32px; font-family: var(--font-default); }
+.feed-more-btn { gap: 6px; }
+.feed-end { color: var(--text-faint); font-size: var(--fs-xs); }
+.feed-loading { padding: 12px 8px; }
+
+@container main (max-width: 600px) {
+  .feed-item { gap: 8px; padding: 10px 4px; }
+  .feed-item .avatar--xl { --size: 28px; font-size: 13px; }
+  .feed-day { padding-left: 4px; }
+  .feed-filters { flex-wrap: wrap; }
+}
+@media (max-width: 899px) {
+  .feed-more-btn { min-height: 44px; }
+  .feed-filters .pill { height: 32px; }
+}
+.feed-change--tasks { gap: 2px 8px; }
+.feed-task-link { color: var(--text-muted); font-size: var(--fs-xs); }

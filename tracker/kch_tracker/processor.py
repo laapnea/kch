@@ -266,6 +266,12 @@ def _task_update(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
         else:
             conflicts.append({"field": fname, "yours": to, "theirs": cur,
                               "by": task["updated_by"], "at": task["updated_at"]})
+    if conflicts:
+        # by/at = the task's last change (kept for compatibility); field_by/field_at =
+        # who set THIS field's current value and when (creation / import if never changed).
+        last = db.last_field_changes(conn, task_id, [c["field"] for c in conflicts])
+        for c in conflicts:
+            c["field_by"], c["field_at"] = last.get(c["field"], (task["created_by"], task["created_at"]))
 
     if not applied:
         return _response("conflict" if conflicts else "noop", task=task, conflicts=conflicts), []

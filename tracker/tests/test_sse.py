@@ -117,30 +117,51 @@ async def test_ping(live_server, monkeypatch):
     await c.aclose()
 
 
+async def wait_presence(it, users: list[dict], timeout: float = 15.0) -> dict:
+    """Read presence frames until one carries exactly `users`.
+
+    Presence is a broadcast of the CURRENT snapshot whenever it changes, so under
+    load intermediate snapshots may show up (e.g. a closed stream that the server
+    has not noticed yet): skip them instead of asserting on the first frame."""
+    seen: list = []
+
+    async def _get() -> dict:
+        async for fr in it:
+            if fr.get("event") == "presence":
+                seen.append(fr["json"]["users"])
+                if fr["json"]["users"] == users:
+                    return fr
+        raise AssertionError(f"stream ended before presence {users}; seen: {seen}")
+    try:
+        return await asyncio.wait_for(_get(), timeout)
+    except TimeoutError:
+        raise AssertionError(f"no presence {users} within {timeout} s; seen: {seen}") from None
+
+
+def pres(name: str, clients: int = 1, viewing: list | None = None) -> dict:
+    return {"name": name, "clients": clients, "viewing": viewing or []}
+
+
 async def test_presence_frames(live_server):
     srv = live_server()
     a = await client_for(srv, "Аида")
     b = await client_for(srv, "Андрей")
     async with a.stream("GET", "/api/stream", params={"client_id": "a1"}) as r:
         it = sse_frames(r)
-        await next_frame(it, "presence")
+        await wait_presence(it, [pres("Аида")])
         async with b.stream("GET", "/api/stream", params={"client_id": "b1"}) as rb:
             itb = sse_frames(rb)
-            await next_frame(itb, "hello")
-            fr = await next_frame(it, "presence")
-            assert fr["json"]["users"] == [{"name": "Аида", "clients": 1, "viewing": []},
-                                           {"name": "Андрей", "clients": 1, "viewing": []}]
+            await next_frame(itb, "hello", timeout=15)
+            await wait_presence(it, [pres("Аида"), pres("Андрей")])
             await b.post("/api/presence", json={"client_id": "b1", "viewing": "T-12"})
-            fr = await next_frame(it, "presence")
-            assert fr["json"]["users"][1] == {"name": "Андрей", "clients": 1, "viewing": ["T-12"]}
+            await wait_presence(it, [pres("Аида"), pres("Андрей", 1, ["T-12"])])
             # second tab of Аида via heartbeat only
             await a.post("/api/presence", json={"client_id": "a2", "viewing": None})
-            fr = await next_frame(it, "presence")
-            assert fr["json"]["users"][0] == {"name": "Аида", "clients": 2, "viewing": []}
+            await wait_presence(it, [pres("Аида", 2), pres("Андрей", 1, ["T-12"])])
         # b's stream closed; its heartbeat (b1) is still alive (TTL) → still present with viewing
+        # until it leaves (the server may notice the closed stream before or after the leave)
         await b.post("/api/presence", json={"client_id": "b1", "leave": True})
-        fr = await next_frame(it, "presence")
-        assert [u["name"] for u in fr["json"]["users"]] == ["Аида"]
+        await wait_presence(it, [pres("Аида", 2)])
     await a.aclose()
     await b.aclose()
 
@@ -345,3 +366,95 @@ async def test_presence_clients_capped_per_user():
     hub.heartbeat("Аида", "z49", "T-1")  # refreshing an existing client never evicts
     assert {u["name"]: u for u in hub.presence()["users"]}["Аида"]["clients"] == 5
     hub.close()
+
+
+# ─── logout closes that session's streams ────────────────────────────────────
+
+async def _rest(it, timeout: float = 10.0) -> list[dict]:
+    """All remaining frames of a stream that must END (not hang)."""
+    async def _all() -> list[dict]:
+        return [fr async for fr in it]
+    return await asyncio.wait_for(_all(), timeout)
+
+
+async def test_logout_closes_only_that_sessions_streams(live_server):
+    import contextlib
+
+    from kch_tracker.auth import COOKIE_NAME
+
+    srv = live_server()
+    s1 = await client_for(srv, "Аида")      # the browser that logs out (two tabs + a polling tab)
+    s2 = await client_for(srv, "Аида")      # the same person on another device: its own session
+    watcher = await client_for(srv, "Андрей")
+    assert s1.cookies[COOKIE_NAME] != s2.cookies[COOKIE_NAME]  # even when logged in the same second
+    async with contextlib.AsyncExitStack() as stack:
+        async def open_stream(c, cid):
+            r = await stack.enter_async_context(c.stream("GET", "/api/stream", params={"client_id": cid}))
+            it = sse_frames(r)
+            await next_frame(it, "hello", timeout=15)
+            return it
+
+        w = await open_stream(watcher, "w1")
+        tab1, tab2 = await open_stream(s1, "tab-1"), await open_stream(s1, "tab-2")
+        other = await open_stream(s2, "dev-2")
+        assert (await s1.post("/api/presence", json={"client_id": "tab-1", "viewing": "T-1"})).status_code == 200
+        assert (await s1.post("/api/presence", json={"client_id": "poll-9", "viewing": "T-9"})).status_code == 200
+        await wait_presence(w, [pres("Аида", 4, ["T-1", "T-9"]), pres("Андрей")])
+        await wait_subscribers(watcher, 4)
+
+        r = await s1.post("/api/logout", json={})
+        assert r.status_code == 200 and r.json() == {"ok": True}
+        for it in (tab1, tab2):  # logout, then resync (older clients re-bootstrap → 401), then the end
+            events = [fr["event"] for fr in await _rest(it) if "event" in fr]
+            assert events[-2:] == ["logout", "resync"], events
+        # presence drops the session at once: its streams AND its heartbeats (incl. the polling tab)
+        await wait_presence(w, [pres("Аида", 1), pres("Андрей")])
+        await wait_subscribers(watcher, 2)
+        # the other session of the same person is untouched
+        resp = (await watcher.post("/api/commands", json=new_cmd("task.create", data={"title": "после выхода"}))).json()
+        assert (await next_frame(other, "tx", timeout=15))["json"]["seq"] == resp["seq"]
+        assert (await s2.get("/api/me")).status_code == 200
+        # the logged-out client has no cookie any more: a reconnect is refused
+        assert COOKIE_NAME not in s1.cookies
+        assert (await s1.get("/api/stream")).status_code == 401
+        # a logout without a cookie (or with an unknown one) closes nothing
+        async with httpx.AsyncClient(base_url=srv.url) as anon:
+            assert (await anon.post("/api/logout", json={})).status_code == 200
+            anon.cookies.set(COOKIE_NAME, "forged.value")
+            assert (await anon.post("/api/logout", json={})).status_code == 200
+        await wait_subscribers(watcher, 2)
+    for c in (s1, s2, watcher):
+        await c.aclose()
+
+
+async def test_end_session_in_hub():
+    import json
+
+    from kch_tracker.hub import Hub
+
+    hub = Hub(queue_size=10)
+    await hub.start()
+    a = hub.subscribe("Аида", "t1", session="A")
+    b = hub.subscribe("Аида", "t2", session="B")
+    sso = hub.subscribe("Иван", "i1")  # SSO-header identity: no cookie session
+    hub.heartbeat("Аида", "t1", "T-1", session="A")
+    hub.heartbeat("Аида", "t9", "T-9", session="A")  # polling-only tab of session A
+    hub.heartbeat("Аида", "t2", "T-2", session="B")
+    for s in (a, b, sso):
+        while not s.queue.empty():
+            s.queue.get_nowait()
+    i = 0
+    while not a.queue.full():  # a's queue is full: the final frames must still fit
+        i += 1
+        a.queue.put_nowait(("tx", i, "{}"))
+    assert hub.end_session("A") == 1
+    assert [a.queue.get_nowait()[0] for _ in range(3)] == ["logout", "resync", "close"] and a.queue.empty()
+    assert a.dropped and hub.subscriber_count == 2
+    expected = [pres("Аида", 1, ["T-2"]), pres("Иван")]
+    assert hub.presence()["users"] == expected
+    kind, _, data = b.queue.get_nowait()
+    assert kind == "presence" and json.loads(data)["users"] == expected
+    assert hub.end_session(None) == 0 and hub.end_session("A") == 0 and hub.end_session("zzz") == 0
+    assert hub.subscriber_count == 2 and not b.dropped and not sso.dropped
+    hub.close()
+    assert hub.end_session("B") == 0  # after shutdown: no-op

@@ -7,7 +7,12 @@ Everything here runs on the event-loop thread (no locks needed):
   never block the writer (backpressure by disconnection, client re-bootstraps);
 - presence = connected SSE clients + heartbeats (`POST api/presence`) that
   expire after `presence_ttl` seconds; a `presence` frame is broadcast only
-  when the computed snapshot actually changes.
+  when the computed snapshot actually changes;
+- logout: sessions are stateless signed cookies, so every subscriber and
+  heartbeat carries `session` = a hash of the cookie it was opened with
+  (auth.session_fingerprint — never the cookie itself). `end_session(tag)`
+  (POST api/logout) sends `logout` + `resync` frames to those streams, closes
+  them and forgets their heartbeats, so presence drops the user at once.
 """
 
 from __future__ import annotations
@@ -36,16 +41,18 @@ PRESENCE_MAX_CLIENTS_PER_USER = 20
 TX = "tx"
 PRESENCE = "presence"
 RESYNC = "resync"
+LOGOUT = "logout"
 CLOSE = "close"
 
 
 class Subscriber:
-    __slots__ = ("sid", "name", "client_id", "queue", "dropped", "created")
+    __slots__ = ("sid", "name", "client_id", "session", "queue", "dropped", "created")
 
-    def __init__(self, sid: int, name: str, client_id: str, maxsize: int):
+    def __init__(self, sid: int, name: str, client_id: str, maxsize: int, session: str | None = None):
         self.sid = sid
         self.name = name
         self.client_id = client_id
+        self.session = session  # hash of the session cookie (None: SSO header / unknown)
         # items: (kind, seq | None, data_json | None)
         self.queue: asyncio.Queue[tuple[str, int | None, str | None]] = asyncio.Queue(maxsize)
         self.dropped = False
@@ -57,14 +64,14 @@ class Hub:
                  presence_ttl: float = PRESENCE_TTL,
                  sweep_interval: float = PRESENCE_SWEEP_INTERVAL,
                  max_clients_per_user: int = PRESENCE_MAX_CLIENTS_PER_USER):
-        self.queue_size = max(2, queue_size)  # room for [resync, close] after a drain
+        self.queue_size = max(3, queue_size)  # room for [logout, resync, close] after a drain
         self.presence_ttl = presence_ttl
         self.max_clients_per_user = max(1, max_clients_per_user)
         self.sweep_interval = sweep_interval
         self._subs: dict[int, Subscriber] = {}
         self._ids = itertools.count(1)
-        # (name, client_id) -> (viewing | None, expires_at monotonic)
-        self._beats: dict[tuple[str, str], tuple[str | None, float]] = {}
+        # (name, client_id) -> (viewing | None, expires_at monotonic, session tag | None)
+        self._beats: dict[tuple[str, str], tuple[str | None, float, str | None]] = {}
         self._presence_json = dumps({"users": []})
         self._listeners: list[Callable[[dict], Any]] = []
         self._sweeper: asyncio.Task | None = None
@@ -88,7 +95,7 @@ class Hub:
         if self._shutdown is not None:
             self._shutdown.set()
         for sub in list(self._subs.values()):
-            self._terminate(sub, final_kind=None)
+            self._terminate(sub)
         self._subs.clear()
         if self._sweeper is not None:
             self._sweeper.cancel()
@@ -105,8 +112,8 @@ class Hub:
     def subscriber_count(self) -> int:
         return len(self._subs)
 
-    def subscribe(self, name: str, client_id: str | None = None) -> Subscriber:
-        sub = Subscriber(next(self._ids), name, client_id or uuid.uuid4().hex, self.queue_size)
+    def subscribe(self, name: str, client_id: str | None = None, *, session: str | None = None) -> Subscriber:
+        sub = Subscriber(next(self._ids), name, client_id or uuid.uuid4().hex, self.queue_size, session)
         if self.closed:
             sub.dropped = True
             sub.queue.put_nowait((CLOSE, None, None))
@@ -119,8 +126,8 @@ class Hub:
         if self._subs.pop(sub.sid, None) is not None:
             self._broadcast_presence_if_changed()
 
-    def _terminate(self, sub: Subscriber, final_kind: str | None) -> None:
-        """Empty the queue and leave [final frame], CLOSE in it."""
+    def _terminate(self, sub: Subscriber, *final_kinds: str) -> None:
+        """Empty the queue and leave [final frames…], CLOSE in it."""
         sub.dropped = True
         q = sub.queue
         while True:
@@ -128,8 +135,8 @@ class Hub:
                 q.get_nowait()
             except asyncio.QueueEmpty:
                 break
-        if final_kind is not None:
-            q.put_nowait((final_kind, None, "{}"))
+        for kind in final_kinds:
+            q.put_nowait((kind, None, "{}"))
         q.put_nowait((CLOSE, None, None))
 
     def _offer(self, sub: Subscriber, item: tuple[str, int | None, str | None]) -> bool:
@@ -140,7 +147,7 @@ class Hub:
             log.warning("SSE subscriber %s (%s) overflowed — dropping with resync", sub.sid, sub.name)
             self.dropped += 1
             self._subs.pop(sub.sid, None)
-            self._terminate(sub, final_kind=RESYNC)
+            self._terminate(sub, RESYNC)
             return False
 
     def publish(self, event: dict) -> None:
@@ -164,18 +171,35 @@ class Hub:
     def add_listener(self, fn: Callable[[dict], Any]) -> None:
         self._listeners.append(fn)
 
+    def end_session(self, session: str | None) -> int:
+        """Logout of one session (cookie hash): its live streams get `logout`
+        then `resync` (a client that does not know `logout` re-bootstraps, gets
+        401 and shows the login screen) and are closed; its heartbeats — and
+        those of the closed tabs — are dropped. Returns the number of streams."""
+        if not session or self.closed:
+            return 0
+        subs = [s for s in self._subs.values() if s.session == session]
+        for sub in subs:
+            self._subs.pop(sub.sid, None)
+            self._terminate(sub, LOGOUT, RESYNC)
+        tabs = {(s.name, s.client_id) for s in subs}
+        for key in [k for k, (_, _, tag) in self._beats.items() if tag == session or k in tabs]:
+            del self._beats[key]
+        self._broadcast_presence_if_changed()
+        return len(subs)
+
     # ── presence ───────────────────────────────────────────────────────────
-    def heartbeat(self, name: str, client_id: str, viewing: str | None) -> bool:
+    def heartbeat(self, name: str, client_id: str, viewing: str | None, *, session: str | None = None) -> bool:
         """Register/refresh a presence heartbeat; returns True if presence changed."""
         key = (name, client_id)
         if key not in self._beats:
             self._expire()
-            mine = [(exp, k) for k, (_, exp) in self._beats.items() if k[0] == name]
+            mine = [(exp, k) for k, (_, exp, _) in self._beats.items() if k[0] == name]
             if len(mine) >= self.max_clients_per_user:
                 mine.sort()
                 for _, k in mine[: len(mine) - self.max_clients_per_user + 1]:
                     del self._beats[k]
-        self._beats[key] = (viewing, time.monotonic() + self.presence_ttl)
+        self._beats[key] = (viewing, time.monotonic() + self.presence_ttl, session)
         return self._broadcast_presence_if_changed()
 
     def leave(self, name: str, client_id: str) -> bool:
@@ -188,7 +212,7 @@ class Hub:
         for sub in self._subs.values():
             u = users.setdefault(sub.name, {"clients": set(), "viewing": set()})
             u["clients"].add(sub.client_id)
-        for (name, client_id), (viewing, expires) in self._beats.items():
+        for (name, client_id), (viewing, expires, _) in self._beats.items():
             if expires <= now:
                 continue
             u = users.setdefault(name, {"clients": set(), "viewing": set()})
@@ -202,7 +226,7 @@ class Hub:
 
     def _expire(self) -> None:
         now = time.monotonic()
-        for key in [k for k, (_, exp) in self._beats.items() if exp <= now]:
+        for key in [k for k, (_, exp, _) in self._beats.items() if exp <= now]:
             del self._beats[key]
 
     def _broadcast_presence_if_changed(self) -> bool:

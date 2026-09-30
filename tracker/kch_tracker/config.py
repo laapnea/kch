@@ -1,4 +1,31 @@
-"""Settings (SPEC §2): environment variables + explicit overrides."""
+"""Settings (SPEC §2): environment variables + explicit overrides.
+
+Environment variables (keyword overrides of `load_settings` win over them):
+
+  TRACKER_DATA_DIR            data directory (db + secret.key), default ./data
+  TRACKER_DB                  database file, default <data dir>/tracker.sqlite3
+  TRACKER_HOST / TRACKER_PORT listen address, default 0.0.0.0:8080
+  TRACKER_PASSWORD            shared team password; empty → no password (VPN-only)
+  TRACKER_SECRET              cookie HMAC key; empty → generated once into secret.key (0600)
+  TRACKER_AUTH_HEADER         trusted SSO header (e.g. X-Remote-User), empty → off
+  TRACKER_ADMINS              admin names, comma-separated; empty → everyone is admin
+  TRACKER_TZ                  team time zone, default Europe/Moscow
+  TRACKER_DEMO                1 → seed demo data into an EMPTY db (`serve --demo` too);
+                              also serves the developer pages under /dev/
+  TRACKER_COOKIE_SECURE       1 / 0 / empty = auto (by request scheme)
+  TRACKER_FORWARDED_ALLOW_IPS proxies whose X-Forwarded-For / X-Forwarded-Proto are
+                              trusted by `serve` (uvicorn proxy_headers): comma-separated
+                              IPs / CIDRs, "*" = any peer. Default "127.0.0.1" (a reverse
+                              proxy on the same host). "*" is safe ONLY when nothing but
+                              the proxy can reach the port (e.g. docker compose publishing
+                              it on 127.0.0.1): otherwise any client could spoof its IP and
+                              the https scheme (→ Secure cookies, scheme-based logic).
+  TRACKER_LOG_LEVEL           DEBUG / INFO / WARNING / ERROR / CRITICAL, default INFO:
+                              level of the app's own loggers (kch_tracker.*) and uvicorn's
+                              under `serve`. Secrets, cookies and passwords are never logged.
+  TRACKER_DEV_PAGES           1 → serve the developer pages (static/dev/*, js/dev/*) even
+                              without demo mode; otherwise they are 404 in production.
+"""
 
 from __future__ import annotations
 
@@ -31,7 +58,18 @@ class Settings:
     # trusted by `serve` (comma-separated IPs/CIDRs, "*" = anyone). Default:
     # only a proxy on the same host.
     forwarded_allow_ips: str = "127.0.0.1"
+    # TRACKER_LOG_LEVEL: level of the kch_tracker.* loggers (and uvicorn's) under `serve`.
+    log_level: str = "INFO"
+    # TRACKER_DEV_PAGES: serve static/dev/* (+ js/dev/*) outside demo mode.
+    dev_pages: bool = False
 
+    @property
+    def dev_pages_enabled(self) -> bool:
+        """Developer pages (/dev/…, js/dev/…) are served in demo mode or on request only."""
+        return self.demo or self.dev_pages
+
+
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 _TRUE = {"1", "true", "yes", "on", "да"}
 _FALSE = {"0", "false", "no", "off", "нет"}
@@ -100,6 +138,14 @@ def load_or_create_secret(data_dir: Path) -> str:
     return value
 
 
+def _check_log_level(value: Any) -> str:
+    level = str(value or "").strip().upper() or "INFO"
+    level = {"WARN": "WARNING", "FATAL": "CRITICAL"}.get(level, level)
+    if level not in LOG_LEVELS:
+        raise ValueError(f"TRACKER_LOG_LEVEL: ожидается один из {', '.join(LOG_LEVELS)}, а не {value!r}")
+    return level
+
+
 def _check_tz(value: Any) -> str:
     tz = str(value or "").strip() or "Europe/Moscow"
     try:
@@ -138,8 +184,10 @@ def load_settings(**overrides: Any) -> Settings:
         return default
 
     tz = _check_tz(pick("tz", "TRACKER_TZ", "Europe/Moscow"))  # fail fast, before any side effect
+    log_level = _check_log_level(pick("log_level", "TRACKER_LOG_LEVEL", "INFO"))
     port = int(pick("port", "TRACKER_PORT", 8080))
     demo = _parse_bool(pick("demo", "TRACKER_DEMO", False))
+    dev_pages = _parse_bool(pick("dev_pages", "TRACKER_DEV_PAGES", False))
     cookie_secure = _parse_opt_bool(pick("cookie_secure", "TRACKER_COOKIE_SECURE", None))
     data_dir = Path(pick("data_dir", "TRACKER_DATA_DIR", "./data")).expanduser()
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -167,4 +215,6 @@ def load_settings(**overrides: Any) -> Settings:
         cookie_secure=cookie_secure,
         forwarded_allow_ips=(str(pick("forwarded_allow_ips", "TRACKER_FORWARDED_ALLOW_IPS", "") or "").strip()
                              or "127.0.0.1"),
+        log_level=log_level,
+        dev_pages=dev_pages,
     )

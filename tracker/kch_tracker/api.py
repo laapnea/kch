@@ -26,12 +26,15 @@ from starlette.responses import FileResponse
 from . import __version__, db, domain
 from .auth import COOKIE_MAX_AGE, COOKIE_NAME, FAILED_LOGIN_DELAY, Auth, Identity, PeopleCache
 from .config import Settings, load_settings
-from .hub import CLOSE, PRESENCE, RESYNC, TX, Hub
+from .hub import CLOSE, LOGOUT, PRESENCE, RESYNC, TX, Hub
 from .processor import CommandError, EventProcessor, malformed
 
 log = logging.getLogger("kch_tracker.api")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+# Developer pages (component gallery, headless sync harness for the e2e tests…):
+# served only in demo mode or with TRACKER_DEV_PAGES=1, 404 in production.
+DEV_DIRS = (("dev",), ("js", "dev"))
 
 SSE_PING_INTERVAL = 20.0
 SSE_RETRY_MS = 3000
@@ -324,6 +327,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await processor.start()
         restore = _install_signal_hook(begin_shutdown)
         log.info("КЧ Трекер %s: db=%s", __version__, settings.db_path)
+        # never the password / secret / cookies themselves — only whether they are set
+        log.info("вход: пароль %s, SSO-заголовок %s, администраторы: %s; демо %s, dev-страницы %s",
+                 "задан" if settings.password else "НЕ задан",
+                 settings.auth_header or "выкл.",
+                 ", ".join(sorted(settings.admins)) or "все",
+                 "вкл." if settings.demo else "выкл.",
+                 "вкл." if settings.dev_pages_enabled else "выкл.")
+        if not settings.password and not settings.auth_header and not settings.demo:
+            log.warning("TRACKER_PASSWORD не задан: войти может любой, кому доступен сервер "
+                        "(допустимо только в закрытой сети / VPN)")
         try:
             yield
         finally:
@@ -408,6 +421,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/logout")
     async def logout(request: Request) -> JSONResponse:
         await json_body(request, allow_empty=True)  # same CSRF rule as every POST
+        # Close this session's live streams (every tab of this browser that
+        # shares the cookie) with `logout` + `resync` frames; presence updates.
+        hub.end_session(auth.session_tag(request))
         resp = JSONResponse({"ok": True})
         resp.delete_cookie(COOKIE_NAME, path="/", httponly=True, samesite="lax",
                            secure=auth.cookie_secure(request))
@@ -476,13 +492,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cid = request.query_params.get("client_id") or ""
         cid = cid if _valid_client_token(cid) else uuid.uuid4().hex
         return StreamingResponse(
-            _sse_stream(ident.name, cid, since, force_resync=since is None and garbage),
+            _sse_stream(ident.name, cid, since, force_resync=since is None and garbage,
+                        session=auth.session_tag(request)),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    async def _sse_stream(name: str, client_id: str, since: int | None, *, force_resync: bool = False):
-        sub = hub.subscribe(name, client_id)  # FIRST — nothing published from now on is missed
+    async def _sse_stream(name: str, client_id: str, since: int | None, *, force_resync: bool = False,
+                          session: str | None = None):
+        # FIRST — nothing published from now on is missed
+        sub = hub.subscribe(name, client_id, session=session)
         try:
             def read_max() -> int:
                 with db.read_conn(db_path()) as conn:
@@ -526,6 +545,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if data != last_presence:  # our own subscribe broadcast is already sent
                         last_presence = data
                         yield _sse("presence", data)
+                elif kind == LOGOUT:  # followed by RESYNC, then the stream ends
+                    yield _sse("logout", data or "{}")
                 elif kind == RESYNC:
                     yield _sse("resync", "{}")
                     return
@@ -549,7 +570,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if body.get("leave") is True:
             hub.leave(ident.name, cid)
         else:
-            hub.heartbeat(ident.name, cid, viewing or None)
+            hub.heartbeat(ident.name, cid, viewing or None, session=auth.session_tag(request))
         return JSONResponse({"ok": True, "presence": hub.presence()})
 
     @app.get("/api/tasks/{task_id}/history")
@@ -625,9 +646,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         parts = [p for p in rel.split("/") if p]
         if not parts or any(p.startswith(".") or "\\" in p or "\x00" in p for p in parts):
             raise StarletteHTTPException(404, "Not Found")
+        dev_hidden = not settings.dev_pages_enabled
+        lowered = tuple(p.lower() for p in parts)  # case-insensitive file systems
+        if dev_hidden and any(lowered[:len(d)] == d for d in DEV_DIRS):
+            raise StarletteHTTPException(404, "Not Found")
         try:
             target = (static_root / "/".join(parts)).resolve()
             target.relative_to(static_root.resolve())
+            if dev_hidden and any(target.is_relative_to(static_root.resolve().joinpath(*d)) for d in DEV_DIRS):
+                raise ValueError("developer page")  # e.g. reached through a symlink
             is_file = target.is_file()
         except (ValueError, OSError):
             raise StarletteHTTPException(404, "Not Found") from None

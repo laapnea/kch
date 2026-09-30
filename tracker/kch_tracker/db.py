@@ -8,6 +8,7 @@ means readers never block the writer and always see a consistent snapshot.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -325,6 +326,40 @@ def last_import_seq(conn: sqlite3.Connection) -> int:
         "SELECT COALESCE(MAX(seq), 0) FROM events WHERE type='import.done'").fetchone()[0])
 
 
+def last_field_changes(conn: sqlite3.Connection, task_id: str,
+                       fields: list[str]) -> dict[str, tuple[str | None, str]]:
+    """{field: (actor, ts)} of the newest `task.updated` event of the task's
+    CURRENT incarnation whose payload.changes contains that field. Fields not
+    changed since the task was created / imported are absent from the result.
+    `fields` must be task field names (they are used in a JSON path)."""
+    after = last_import_seq(conn)
+    out: dict[str, tuple[str | None, str]] = {}
+    try:
+        for f in dict.fromkeys(fields):
+            if f not in domain.TASK_FIELDS:
+                raise ValueError(f"not a task field: {f!r}")
+            row = conn.execute(
+                "SELECT actor, ts FROM events WHERE entity_id=? AND type='task.updated' AND seq>? "
+                "AND json_type(payload, ?) IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                (task_id, after, f"$.changes.{f}")).fetchone()
+            if row:
+                out[f] = (row[0], row[1])
+        return out
+    except sqlite3.OperationalError:  # SQLite built without JSON1: scan in Python
+        out.clear()
+        want = set(fields)
+        for actor, ts, payload in conn.execute(
+                "SELECT actor, ts, payload FROM events WHERE entity_id=? AND type='task.updated' "
+                "AND seq>? ORDER BY seq DESC", (task_id, after)):
+            changes = (json.loads(payload) or {}).get("changes") or {}
+            for f in want & set(changes):
+                out[f] = (actor, ts)
+            want -= set(changes)
+            if not want:
+                break
+        return out
+
+
 def task_history(conn: sqlite3.Connection, task_id: str, limit: int = 500) -> list[dict]:
     """task.* events of the CURRENT incarnation of a task, newest first.
 
@@ -347,23 +382,46 @@ def snapshot(path: str | Path) -> tuple[list[dict], dict[str, list[dict]], int]:
     return tasks, dicts, seq
 
 
+BACKUP_MODE = 0o600  # a backup holds all the team's data: owner-only, whatever the umask
+
+
+def _create_private(path: Path) -> bool:
+    """Atomically create an empty file with BACKUP_MODE; False if it exists."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, BACKUP_MODE)
+    except FileExistsError:
+        return False
+    os.close(fd)
+    return True
+
+
 def backup(db_path: str | Path, dest_dir: str | Path, *, keep: int = 30) -> Path:
-    """Online backup (sqlite backup API) -> DIR/tracker-YYYYmmdd-HHMMSS.sqlite3; prune old ones."""
+    """Online backup (sqlite backup API) -> DIR/tracker-YYYYmmdd-HHMMSS.sqlite3
+    (mode 0600); prune old ones."""
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     dest = dest_dir / f"tracker-{stamp}.sqlite3"
     n = 1
-    while dest.exists():
+    # created empty with 0600 BEFORE sqlite writes a byte (an empty file is a
+    # valid empty database; sqlite gives its temporary journal the same mode)
+    while not _create_private(dest):
         dest = dest_dir / f"tracker-{stamp}-{n}.sqlite3"
         n += 1
-    src = connect(db_path, readonly=True)
-    dst = sqlite3.connect(str(dest))
     try:
-        src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
+        src = connect(db_path, readonly=True)
+        try:
+            dst = sqlite3.connect(str(dest))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        os.chmod(dest, BACKUP_MODE)
+    except BaseException:
+        dest.unlink(missing_ok=True)  # no half-written backup left behind
+        raise
     if keep and keep > 0:
         backups = sorted(dest_dir.glob("tracker-*.sqlite3"),
                          key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)

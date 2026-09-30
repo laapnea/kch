@@ -43,6 +43,32 @@ def _print_json(obj) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2, default=str))
 
 
+APP_LOG_FORMAT = "%(levelprefix)s %(name)s: %(message)s"
+
+
+def serve_log_config(level: str) -> dict:
+    """uvicorn's default logging config + the app's own `kch_tracker` logger.
+
+    Without it only uvicorn's loggers have a handler: the app's INFO lines
+    (startup summary, …) would vanish and warnings would go through logging's
+    bare last-resort handler. Same stream as uvicorn's own messages (stderr),
+    so they end up in the terminal, `docker compose logs` and journald alike.
+    """
+    import copy
+
+    from uvicorn.config import LOGGING_CONFIG
+
+    cfg = copy.deepcopy(LOGGING_CONFIG)
+    cfg.setdefault("formatters", {})["kch"] = {
+        "()": "uvicorn.logging.DefaultFormatter", "fmt": APP_LOG_FORMAT, "use_colors": None,
+    }
+    cfg.setdefault("handlers", {})["kch"] = {
+        "formatter": "kch", "class": "logging.StreamHandler", "stream": "ext://sys.stderr",
+    }
+    cfg.setdefault("loggers", {})["kch_tracker"] = {"handlers": ["kch"], "level": level, "propagate": False}
+    return cfg
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -61,7 +87,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         forwarded_allow_ips=settings.forwarded_allow_ips,
         timeout_graceful_shutdown=5,
         workers=1,
-        log_level="info",
+        log_config=serve_log_config(settings.log_level),
+        log_level=settings.log_level.lower(),
     )
     return 0
 

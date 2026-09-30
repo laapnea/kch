@@ -25,8 +25,8 @@ from kch_tracker.config import load_settings  # noqa: E402
 from kch_tracker.hub import Hub  # noqa: E402
 from kch_tracker.processor import EventProcessor  # noqa: E402
 
-# Port range assigned to the backend agent; 18081 is left for manual runs.
-TEST_PORTS = range(18082, 18090)
+# Port range assigned to the backend tests (the frontend/e2e agents use others).
+TEST_PORTS = range(18170, 18180)
 
 
 @pytest.fixture

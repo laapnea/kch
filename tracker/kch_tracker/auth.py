@@ -1,6 +1,8 @@
 """Authentication (SPEC §6).
 
-- Cookie `kch_session` = base64url("name|issued_epoch") + "." + hex(HMAC-SHA256)
+- Cookie `kch_session` = base64url("name|issued_epoch|#nonce") + "." + hex(HMAC-SHA256)
+  (the random nonce makes two logins in the same second distinct sessions — see
+  logout below; tokens without it, "name|issued_epoch", are still accepted)
   (stdlib hmac/hashlib, constant-time comparison), HttpOnly, SameSite=Lax,
   Secure per settings / request scheme (X-Forwarded-Proto via uvicorn
   proxy_headers), 180 days.
@@ -14,7 +16,10 @@
 - The session MAC key is derived from the secret AND the team password:
   changing TRACKER_PASSWORD (e.g. after someone leaves) invalidates every
   issued cookie; rotating secret.key does too. (Sessions are stateless:
-  logout only clears the browser's cookie.)
+  logout clears the browser's cookie and closes the live SSE streams that were
+  opened with that same cookie — they are tagged with `session_fingerprint`,
+  a hash of the cookie, see hub.end_session; a copy of the cookie kept
+  elsewhere stays valid until it expires or the password/secret changes.)
 - Admins: TRACKER_ADMINS; empty → everyone is admin.
 """
 
@@ -24,6 +29,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import secrets
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,9 +61,10 @@ def _mac(secret: str, payload: bytes) -> str:
     return hmac.new(secret.encode("utf-8", "surrogatepass"), payload, hashlib.sha256).hexdigest()
 
 
-def sign_session(secret: str, name: str, issued: int | None = None) -> str:
+def sign_session(secret: str, name: str, issued: int | None = None, nonce: str | None = None) -> str:
     issued = int(time.time()) if issued is None else int(issued)
-    payload = f"{name}|{issued}".encode()
+    nonce = secrets.token_hex(8) if nonce is None else nonce
+    payload = f"{name}|{issued}|#{nonce}".encode()
     return f"{_b64e(payload)}.{_mac(secret, payload)}"
 
 
@@ -74,7 +81,11 @@ def verify_session(secret: str, token: str | None, *, max_age: int = COOKIE_MAX_
     if not hmac.compare_digest(_mac(secret, payload), mac):
         return None
     try:
-        name, _, issued_s = payload.decode("utf-8").rpartition("|")
+        text = payload.decode("utf-8")
+        head, sep, last = text.rpartition("|")
+        if sep and last.startswith("#"):  # session nonce (the issued part never starts with "#")
+            text = head
+        name, _, issued_s = text.rpartition("|")
         issued = int(issued_s)
     except (UnicodeDecodeError, ValueError):
         return None
@@ -82,6 +93,14 @@ def verify_session(secret: str, token: str | None, *, max_age: int = COOKIE_MAX_
     if not name or issued > now + _CLOCK_SKEW or now - issued > max_age:
         return None
     return name
+
+
+def session_fingerprint(token: str | None) -> str | None:
+    """Non-reversible tag of a session cookie value, used to find the SSE
+    streams of one session on logout. Never log or send the cookie itself."""
+    if not token:
+        return None
+    return hashlib.sha256(b"kch-session-tag\x00" + token.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def passwords_equal(given: Any, expected: str) -> bool:
@@ -195,6 +214,14 @@ class Auth:
 
     def session_token(self, name: str) -> str:
         return sign_session(self._key, name)
+
+    def session_tag(self, request: Request) -> str | None:
+        """session_fingerprint of the request's cookie; None when the identity
+        comes from the SSO header (there is no cookie session to end)."""
+        header = self.settings.auth_header
+        if header and (request.headers.get(header) or "").strip():
+            return None
+        return session_fingerprint(request.cookies.get(COOKIE_NAME))
 
     # ── request identity ───────────────────────────────────────────────────
     def resolve(self, request: Request) -> Identity:
