@@ -5,7 +5,7 @@
  *   export default function View({route})
  *   export function TaskTable({tasks, lock={}, defaults={}, groupBy, onGroupByChange, compact=false,
  *                              settingsKey='backlog', filters, onFiltersChange, sort, onSortChange,
- *                              archivedHidden=0, onShowArchived, label})
+ *                              archivedHidden=0, onShowArchived, onResetFilters, label})
  *       The table (reused by person.js as the linked view). `tasks` = already filtered + sorted list.
  *       - columns in sheet order (table-helpers TABLE_FIELDS): «Задача» first + sticky (muted ID prefix),
  *         property-type icons in the headers, «Когда» computed (sheet CF colours, soft-warning tint);
@@ -15,7 +15,9 @@
  *       - cells = components/property-editors EditableCell (click → Notion popover editor), memoized on what
  *         they display (table-helpers cellKey): an edit re-renders one cell, not the row or the table
  *       - «+ Новая» rows (NewTaskRow; defaults from the single-value filters + lock + the group's value)
- *       - footer «Количество N · скрыто в архиве: M» and per-column «Подсчитать» calculations
+ *       - footer «Количество N · скрыто в архиве: M» and per-column «Подсчитать» calculations; no rows +
+ *         onResetFilters → «Нет задач по этим фильтрам» / «Сбросить фильтры» inside the table (header and
+ *         «+ Новая» stay, like a filtered Notion view)
  *       - groupBy 'stream' | 'owner' | 'status' → Notion collapsible groups (toggle ▸ + tag + count)
  *       - presence dot on rows somebody is viewing (useViewers), flash on teammates' edits (useRecentlyChanged),
  *         archived rows muted, the row open in the side peek is highlighted and scrolled into view
@@ -54,7 +56,7 @@ import { fieldIcon, FILTER_PROPS } from '../components/ui-helpers.js';
 import { memo } from '../components/memo.js';
 import * as TH from './table-helpers.js';
 
-ensureCss('css/views/table.css');
+const TABLE_CSS = ensureCss('css/views/table.css'); // row heights are measured once it applies
 
 // ─── per-table settings (grouping, hidden columns, collapsed groups, calculations) ─────────────
 
@@ -143,7 +145,7 @@ const TaskRow = memo(function TaskRow({ task, columns, index, selected }) {
   const { flash, viewer, names } = useRowState(task);
   const tip = names ? 'Сейчас смотрит: ' + names : undefined;
   return html`<tr class=${rowClass(task, flash, selected)} data-task-id=${task.id} aria-rowindex=${index + 2}
-      aria-selected=${selected ? 'true' : undefined} data-viewer=${viewer || undefined} data-viewers=${names || undefined}>
+      aria-current=${selected ? 'true' : undefined} data-viewer=${viewer || undefined} data-viewers=${names || undefined}>
     ${columns.map((f) => (f === 'when'
       ? html`<${WhenCell} key="when" task=${task} />`
       : html`<${Cell} key=${f} task=${task} field=${f} title=${f === 'title' ? tip : undefined} />`))}
@@ -151,14 +153,14 @@ const TaskRow = memo(function TaskRow({ task, columns, index, selected }) {
 });
 
 /** Phones: a Notion mobile list row — title line + tags / owner / «Когда»; a tap opens the side peek. */
-const MobileRow = memo(function MobileRow({ task, index, selected }) {
+const MobileRow = memo(function MobileRow({ task, index, selected, showOwner = true }) {
   const { flash, viewer, names } = useRowState(task);
   const dicts = useDicts();
   const today = useSharedToday();
   const w = TH.whenCell(task, dicts, today);
   const open = () => openTask(task.id);
   return html`<tr class=${rowClass(task, flash, selected, 'kt-mrow')} data-task-id=${task.id} aria-rowindex=${index + 1}
-      data-viewer=${viewer || undefined} data-viewers=${names || undefined}>
+      aria-current=${selected ? 'true' : undefined} data-viewer=${viewer || undefined} data-viewers=${names || undefined}>
     <td class="nt-cell nt-cell--title kt-mcell" data-field="title" tabindex="0"
       aria-label=${`${displayId(task)} ${task.title || 'Без названия'}${names ? ' · сейчас смотрит ' + names : ''}`}
       onClick=${open} onKeyDown=${(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } }}>
@@ -166,7 +168,7 @@ const MobileRow = memo(function MobileRow({ task, index, selected }) {
       <div class="kt-m-meta">
         <${Tag} kind="status" value=${task.status} size="sm" />
         <${Tag} kind="stream" value=${task.stream} size="sm" />
-        ${task.owner ? html`<${PersonChip} name=${task.owner} size="sm" />` : null}
+        ${task.owner && showOwner ? html`<${PersonChip} name=${task.owner} size="sm" />` : null}
         ${w.warn ? html`<span class="kt-m-warn" title=${w.warn}><${WarnMark} /></span>` : null}
         ${w.text ? html`<span class=${'when ' + w.cls}>${w.text}</span>` : null}
       </div>
@@ -214,9 +216,9 @@ function scrollParent(el) {
 }
 
 function useWindow(items, { enabled, bodyRef, mobile }) {
-  const [heights, setHeights] = useState(() => ({ row: mobile ? ROW_H.mobile : ROW_H.desktop, group: ROW_H.group }));
-  const offsets = useMemo(() => TH.itemOffsets(items, { rowH: heights.row, groupH: heights.group, addH: mobile ? ROW_H.desktop : heights.row }),
-    [items, heights, mobile]);
+  const [heights, setHeights] = useState(() => ({ row: mobile ? ROW_H.mobile : ROW_H.desktop, group: ROW_H.group, add: mobile ? 44 : ROW_H.desktop }));
+  const [, bump] = useState(0);
+  const offsets = useMemo(() => TH.itemOffsets(items, { rowH: heights.row, groupH: heights.group, addH: heights.add }), [items, heights]);
   const [range, setRange] = useState(() => ({ start: 0, end: FIRST_SLICE }));
   const st = useRef({});
   st.current = { offsets, range, enabled };
@@ -231,15 +233,23 @@ function useWindow(items, { enabled, bodyRef, mobile }) {
     if (next.start !== s.range.start || next.end !== s.range.end) setRange(next);
   }, []);
 
-  // real row heights (CSS decides: 33 px desktop, 44 px touch rows, the two-line mobile list)
+  // real row heights (CSS decides: 33 px desktop, 44 px touch rows, the two-line mobile list) — measured after
+  // every render and once more when the view's stylesheet has loaded
+  useEffect(() => {
+    let alive = true;
+    TABLE_CSS.then(() => { if (alive) bump((x) => x + 1); });
+    return () => { alive = false; };
+  }, []);
   useLayoutEffect(() => {
     const body = bodyRef.current;
     if (!enabled || !body) return;
-    const row = body.querySelector(':scope > tr.nt-row');
-    const grp = body.querySelector(':scope > tr.nt-group');
-    const rh = row ? row.getBoundingClientRect().height : heights.row;
-    const gh = grp ? grp.getBoundingClientRect().height : heights.group;
-    if ((rh && Math.abs(rh - heights.row) > 0.5) || (gh && Math.abs(gh - heights.group) > 0.5)) setHeights({ row: rh || heights.row, group: gh || heights.group });
+    const h = (sel, cur) => {
+      const el = body.querySelector(sel);
+      const v = el ? el.getBoundingClientRect().height : 0;
+      return v > 0 ? v : cur;
+    };
+    const next = { row: h(':scope > tr.nt-row', heights.row), group: h(':scope > tr.nt-group', heights.group), add: h(':scope > tr.nt-add-row', heights.add) };
+    if (Math.abs(next.row - heights.row) > 0.5 || Math.abs(next.group - heights.group) > 0.5 || Math.abs(next.add - heights.add) > 0.5) setHeights(next);
   });
   useLayoutEffect(() => { measure(); }, [enabled, offsets]);
   useEffect(() => {
@@ -278,7 +288,8 @@ function ColumnMenu({ anchor, field, sort, onSortChange, groupBy, onGroupByChang
       ...(sorted ? [{ key: 'unsort', icon: 'close', label: 'Убрать сортировку', onSelect: () => onSortChange(null) }] : []),
     ] : []),
     { type: 'sep' },
-    ...(onFilter && FILTERABLE.has(field) ? [{ key: 'filter', icon: 'filter', label: 'Фильтр', onSelect: () => onFilter(field) }] : []),
+    // keepOpen: the menu is replaced by the property's filter popover (not closed)
+    ...(onFilter && FILTERABLE.has(field) ? [{ key: 'filter', icon: 'filter', label: 'Фильтр', keepOpen: true, onSelect: () => onFilter(field) }] : []),
     ...(onGroupByChange && TH.GROUPABLE.includes(field) ? [{
       key: 'group', icon: 'table', label: groupBy === field ? 'Не группировать' : 'Группировать',
       onSelect: () => onGroupByChange(groupBy === field ? null : field),
@@ -317,7 +328,7 @@ function CalcCell({ field, tasks, calc, onSet }) {
   return html`<td class=${'nt-calc' + (v ? '' : ' nt-calc--empty')} data-field=${field}>
     <button type="button" class="kt-calc-btn" ref=${pop.anchorRef} aria-haspopup="menu" aria-expanded=${pop.open ? 'true' : 'false'}
       aria-label=${'Подсчитать: ' + FIELD_BY_KEY[field].label} onClick=${pop.toggle}>
-      ${v ? html`<span class="nt-calc-label">${v.label}</span>${v.value}` : 'Подсчитать'}</button>
+      ${v ? html`<span class="nt-calc-label">${v.label}</span><span class="kt-calc-value">${v.value}</span>` : 'Подсчитать'}</button>
     ${pop.open ? html`<${Popover} anchor=${pop.anchorRef} placement="top-end" className="menu" role="presentation" onClose=${pop.close}>
       <${Menu} items=${items} label="Подсчитать" onClose=${pop.close} /></${Popover}>` : null}
   </td>`;
@@ -330,13 +341,14 @@ const EMPTY_LOCK = Object.freeze({});
 export function TaskTable({
   tasks, lock = EMPTY_LOCK, defaults = EMPTY_LOCK, groupBy: groupProp, onGroupByChange, compact = false,
   settingsKey = 'backlog', filters = null, onFiltersChange = null, sort = null, onSortChange = null,
-  archivedHidden = 0, onShowArchived = null, label = 'Задачи',
+  archivedHidden = 0, onShowArchived = null, onResetFilters = null, label = 'Задачи',
 }) {
   const mobile = useIsMobile();
   const route = useRoute();
   const dicts = useDicts();
   const [settings, setSettings] = useTableSettings(settingsKey);
-  const groupBy = groupProp !== undefined ? (TH.GROUPABLE.includes(groupProp) ? groupProp : null) : settings.groupBy;
+  const wanted = groupProp !== undefined ? (TH.GROUPABLE.includes(groupProp) ? groupProp : null) : settings.groupBy;
+  const groupBy = wanted && lock && wanted in lock ? null : wanted; // one group only (e.g. by owner on a person page)
   const setGroupBy = useCallback((g) => (onGroupByChange ? onGroupByChange(g) : setSettings({ groupBy: g })), [onGroupByChange, setSettings]);
   const lockKey = Object.keys(lock || {}).sort().join(',');
   const columns = useMemo(() => (mobile ? ['title'] : TH.visibleColumns({ hidden: settings.hidden, lock, compact })),
@@ -360,6 +372,14 @@ export function TaskTable({
     setTableSettings(settingsKey, { calcs });
   }, [settingsKey]);
   const onHide = useCallback((field) => setSettings({ hidden: TH.toggleHidden(getTableSettings(settingsKey).hidden, field) }), [settingsKey]);
+
+  // a new grouping is a new layout: start from the top of the table's own scroller
+  const prevGroup = useRef(groupBy);
+  useEffect(() => {
+    if (prevGroup.current === groupBy) return;
+    prevGroup.current = groupBy;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [groupBy]);
 
   // the task open in the side peek: highlighted, and scrolled into view when the peek walks the list (‹ ›)
   const selectedId = route.taskId;
@@ -394,13 +414,17 @@ export function TaskTable({
 
   const colSpan = columns.length;
   const rows = [];
+  if (!list.length && onResetFilters) {
+    rows.push(html`<tr key="empty" class="kt-empty-row"><td colSpan=${colSpan}>
+      <${EmptyState} title="Нет задач по этим фильтрам" actionLabel="Сбросить фильтры" onAction=${onResetFilters} /></td></tr>`);
+  }
   if (win.top > 0) rows.push(html`<tr key="sp-top" class="kt-spacer" aria-hidden="true"><td colSpan=${colSpan} style=${`height:${win.top}px`}></td></tr>`);
   for (let i = win.start; i < win.end; i++) {
     const it = items[i];
     if (it.type === 'task') {
       const selected = it.task.id === selectedId;
       rows.push(mobile
-        ? html`<${MobileRow} key=${it.key} task=${it.task} index=${it.index} selected=${selected} />`
+        ? html`<${MobileRow} key=${it.key} task=${it.task} index=${it.index} selected=${selected} showOwner=${!('owner' in (lock || {}))} />`
         : html`<${TaskRow} key=${it.key} task=${it.task} columns=${columns} index=${it.index} selected=${selected} />`);
     } else if (it.type === 'group') {
       rows.push(html`<${GroupRow} key=${it.key} item=${it} groupBy=${groupBy} colSpan=${colSpan} onToggle=${onToggleGroup} />`);
@@ -442,7 +466,8 @@ export function ViewOptions({ settingsKey = 'backlog', lock = EMPTY_LOCK, compac
   const pop = usePopover();
   const [step, setStep] = useState(null); // null | 'props' | 'group'
   const [settings, setSettings] = useTableSettings(settingsKey);
-  const groupBy = groupProp !== undefined ? groupProp : settings.groupBy;
+  const wanted = groupProp !== undefined ? groupProp : settings.groupBy;
+  const groupBy = wanted && wanted in (lock || {}) ? null : wanted;
   const setGroup = (g) => (onGroupByChange ? onGroupByChange(g) : setSettings({ groupBy: g }));
   const close = () => { pop.close(); setStep(null); };
   const base = (compact ? TH.COMPACT_FIELDS : TH.TABLE_FIELDS).filter((k) => !(k in (lock || {})));
@@ -470,7 +495,7 @@ export function ViewOptions({ settingsKey = 'backlog', lock = EMPTY_LOCK, compac
     label = 'Группировка';
     items = [
       { type: 'section', label: 'Группировать по' },
-      ...TH.GROUP_OPTIONS.map((o) => ({
+      ...TH.GROUP_OPTIONS.filter((o) => !o.key || !(o.key in (lock || {}))).map((o) => ({
         key: o.key || 'none', label: o.label, radio: true, checked: groupBy === o.key, selected: groupBy === o.key,
         onSelect: () => { setGroup(o.key); close(); },
       })),
@@ -518,10 +543,9 @@ export default function View() {
     description="Все задачи команды КЧ — одна база, три представления. Личные страницы показывают эту же базу.">
     <${DatabaseBlock} activeView="table" fill showSort sort=${sort} onSortChange=${setSort}
       toolbarExtra=${html`<${ViewOptions} settingsKey="backlog" />`}>
-      ${tasks.length || !filtered
-        ? html`<${TaskTable} tasks=${tasks} filters=${filters} onFiltersChange=${setFilters} sort=${sort} onSortChange=${setSort}
-            archivedHidden=${archivedHidden} onShowArchived=${() => setFilters({ ...filters, archived: 'show' })} settingsKey="backlog" />`
-        : html`<${EmptyState} title="Нет задач по этим фильтрам" actionLabel="Сбросить фильтры" onAction=${() => setFilters({})} />`}
+      <${TaskTable} tasks=${tasks} filters=${filters} onFiltersChange=${setFilters} sort=${sort} onSortChange=${setSort}
+        archivedHidden=${archivedHidden} onShowArchived=${() => setFilters({ ...filters, archived: 'show' })}
+        onResetFilters=${filtered ? () => setFilters({}) : null} settingsKey="backlog" />
     </${DatabaseBlock}>
   </${Page}>`;
 }

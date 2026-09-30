@@ -68,7 +68,10 @@ function updatedMs(t) {
 export function latestByUpdated(tasks, limit = FINAL_LIMIT) {
   const list = tasks || [];
   if (list.length <= limit) return list.slice().sort(byRank);
-  const latest = list.slice().sort((a, b) => (updatedMs(b) - updatedMs(a)) || -compareIds(a.id, b.id)).slice(0, Math.max(0, limit));
+  const latest = list.map((t) => ({ t, u: updatedMs(t) }))
+    .sort((a, b) => (b.u - a.u) || -compareIds(a.t.id, b.t.id))
+    .slice(0, Math.max(0, limit))
+    .map((d) => d.t);
   return latest.sort(byRank);
 }
 

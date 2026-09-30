@@ -10,7 +10,7 @@
  * Columns
  *   TABLE_FIELDS       column keys in sheet order (model.FIELDS) with «Задача» first (the ID is its muted prefix)
  *   COMPACT_FIELDS     ['title','status','deadline','when'] (TaskTable compact)
- *   COLUMN_WIDTHS      {key: px}; the title column uses var(--nt-title-w) (see table.css)
+ *   COLUMN_WIDTHS      {key: px}; the title column uses var(--nt-title-w) = 340 px (table.css)
  *   visibleColumns({hidden, lock, compact}) → keys (title is always shown; locked fields are hidden)
  *   toggleHidden(hidden, key) → new array (title can't be hidden)
  * Settings (per table: 'backlog' | 'person'; persisted by backlog.js in localStorage 'kch_table_views')
@@ -58,8 +58,9 @@ import { whenClass, defaultsFromFilters } from '../components/ui-helpers.js';
 export const TABLE_FIELDS = Object.freeze(['title', ...FIELDS.map((f) => f.key).filter((k) => k !== 'id' && k !== 'title')]);
 export const COMPACT_FIELDS = Object.freeze(['title', 'status', 'deadline', 'when']);
 
+/** px widths; the first columns keep model.FIELDS' hints (a 300 px editor over «Статус» still fits at 1440 px). */
 export const COLUMN_WIDTHS = Object.freeze({
-  stream: 170, jira: 120, type: 190, status: 150, owner: 160, priority: 130,
+  stream: 150, jira: 120, type: 170, status: 150, owner: 160, priority: 130,
   start_date: 124, end_date: 124, deadline: 124, when: 120, depends_on: 150,
   progress: 220, comment: 260, archived: 76,
 });

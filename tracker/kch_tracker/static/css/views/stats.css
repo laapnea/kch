@@ -16,37 +16,38 @@
  *   can have one (In Progress blue, Blocked red, Review yellow, Done green); gray tags (Backlog, Cancelled) cannot be a
  *   categorical mark (chroma floor) and take purple / brown. A 9th status and «Без статуса» fold into --viz-other.
  *   Flow chart: Создано = slot 1, Закрыто = slot 5 (validated as a pair, all-pairs: CVD 14.6 / 16.7, normal 25.2 / 26.0).
- *   --viz-N-ink: white or ink, whichever clears 4.5:1 on that fill (labels INSIDE stacked segments only).
  * De-emphasis «Other»: light #8E8D88 (3.3:1) · dark #71706B (3.5:1).
  * Single-series marks (status bars, load meter): --viz-accent = slot 2 blue; meter track = a lighter step of the same hue.
- * Sequential (heat table), one hue light→dark; flips its anchor in dark (low = near the surface):
- *   light #E1F1FF #C0DFFA #9FCDF5 #7CBBF0 (text #37352F ≥ 5.9:1) · dark #172836 #1B3850 #1D486A #1E5A86 (text ≥ 5.4:1)
+ * Sequential (heat table), one hue (OKLCH h≈245) light→dark; flips its anchor in dark (low = near the surface):
+ *   light #E3F0FD #C0DDF7 #9CCAF1 #78B6EB (text #37352F ≥ 5.6:1) · dark #172836 #1C3951 #204B6D #225E8B (text ≥ 5.1:1)
+ *   --ordinal: monotone L PASS · adjacent ΔL ≥ 0.06 PASS · single hue PASS · light-end contrast «FAIL» by design (a
+ *   sequential near-zero step recedes toward the surface; every cell also prints its number).
  *
- * Classes: .stats .stats-filters .stats-count .stats-reset .stats-kpis .stat-card--hero .stats-cols .stats-section .stats-head
+ * Classes: .stats .stats-filters .stats-count .stats-reset .stats-kpis .stat-card--hero .stats-section .stats-head
  *   .stats-h .stats-note .stats-none .stats-quality .stats-qlist .stats-qrow(.is-clean) .stats-workload
  *   charts.js: .viz .viz-tip(-title/-row/-val/-label) .viz-legend(-item) .viz-key(--rect|--line) .viz-toggle
  *   .viz-hbars .viz-hbar-row(.is-zero) .viz-hbar-label .viz-hbar-track .viz-hbar-bar .viz-hbar-val
- *   .viz-stack .viz-stack-row(.is-hot) .viz-stack-label .viz-stack-track .viz-stack-bar .viz-seg(.is-dim) .viz-seg-label .viz-stack-total
+ *   .viz-stack .viz-stack-row(.is-hot) .viz-stack-label .viz-stack-track .viz-stack-bar .viz-seg(.is-dim) .viz-stack-total
  *   .viz-line .viz-line-frame .viz-line-svg .viz-gridline .viz-baseline .viz-tick .viz-path .viz-dot .viz-cross .viz-endlabel .viz-hit
  *   .viz-table(-scroll) .viz-th-first .viz-th-num .viz-row-head .viz-cell-link .viz-total .viz-foot .viz-heat .viz-heat-0..4
- *   .viz-sort .viz-load .viz-meter .viz-meter-fill .viz-link-row
+ *   .viz-sort .viz-load .viz-meter .viz-meter-fill .viz-link-row .viz-colhead .viz-colhead-dot
  */
 
 /* ── chart tokens: light ─────────────────────────────────────────────────────────────────────────────────── */
 :root,
 [data-theme="light"] {
-  --viz-1: #865EB1; --viz-1-ink: #FFFFFF;
-  --viz-2: #3496DE; --viz-2-ink: #1D1B16;
-  --viz-3: #BC4A41; --viz-3-ink: #FFFFFF;
-  --viz-4: #B3880F; --viz-4-ink: #1D1B16;
-  --viz-5: #029E72; --viz-5-ink: #1D1B16;
-  --viz-6: #9C5A30; --viz-6-ink: #FFFFFF;
-  --viz-7: #DA709D; --viz-7-ink: #1D1B16;
-  --viz-8: #AD5D1D; --viz-8-ink: #FFFFFF;
-  --viz-other: #8E8D88; --viz-other-ink: #1D1B16;
+  --viz-1: #865EB1;
+  --viz-2: #3496DE;
+  --viz-3: #BC4A41;
+  --viz-4: #B3880F;
+  --viz-5: #029E72;
+  --viz-6: #9C5A30;
+  --viz-7: #DA709D;
+  --viz-8: #AD5D1D;
+  --viz-other: #8E8D88;
   --viz-accent: #3496DE;
   --viz-accent-track: #D8EBFB;
-  --viz-seq-1: #E1F1FF; --viz-seq-2: #C0DFFA; --viz-seq-3: #9FCDF5; --viz-seq-4: #7CBBF0;
+  --viz-seq-1: #E3F0FD; --viz-seq-2: #C0DDF7; --viz-seq-3: #9CCAF1; --viz-seq-4: #78B6EB;
   --viz-created: var(--viz-1);
   --viz-closed: var(--viz-5);
 }
@@ -56,36 +57,36 @@
 [data-theme="dark"],
 [data-era="reputation"]:not([data-theme="light"]),
 [data-era="midnights"]:not([data-theme="light"]) {
-  --viz-1: #8559B2; --viz-1-ink: #FFFFFF;
-  --viz-2: #3B93D5; --viz-2-ink: #1D1B16;
-  --viz-3: #B54B43; --viz-3-ink: #FFFFFF;
-  --viz-4: #B08505; --viz-4-ink: #1D1B16;
-  --viz-5: #2EA37A; --viz-5-ink: #1D1B16;
-  --viz-6: #A45C31; --viz-6-ink: #FFFFFF;
-  --viz-7: #D36A96; --viz-7-ink: #1D1B16;
-  --viz-8: #B75F0B; --viz-8-ink: #FFFFFF;
-  --viz-other: #71706B; --viz-other-ink: #FFFFFF;
+  --viz-1: #8559B2;
+  --viz-2: #3B93D5;
+  --viz-3: #B54B43;
+  --viz-4: #B08505;
+  --viz-5: #2EA37A;
+  --viz-6: #A45C31;
+  --viz-7: #D36A96;
+  --viz-8: #B75F0B;
+  --viz-other: #71706B;
   --viz-accent: #3B93D5;
   --viz-accent-track: #1C3041;
-  --viz-seq-1: #172836; --viz-seq-2: #1B3850; --viz-seq-3: #1D486A; --viz-seq-4: #1E5A86;
+  --viz-seq-1: #172836; --viz-seq-2: #1C3951; --viz-seq-3: #204B6D; --viz-seq-4: #225E8B;
   --viz-created: var(--viz-1);
   --viz-closed: var(--viz-5);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not([data-theme="dark"]) {
-    --viz-1: #8559B2; --viz-1-ink: #FFFFFF;
-    --viz-2: #3B93D5; --viz-2-ink: #1D1B16;
-    --viz-3: #B54B43; --viz-3-ink: #FFFFFF;
-    --viz-4: #B08505; --viz-4-ink: #1D1B16;
-    --viz-5: #2EA37A; --viz-5-ink: #1D1B16;
-    --viz-6: #A45C31; --viz-6-ink: #FFFFFF;
-    --viz-7: #D36A96; --viz-7-ink: #1D1B16;
-    --viz-8: #B75F0B; --viz-8-ink: #FFFFFF;
-    --viz-other: #71706B; --viz-other-ink: #FFFFFF;
+    --viz-1: #8559B2;
+    --viz-2: #3B93D5;
+    --viz-3: #B54B43;
+    --viz-4: #B08505;
+    --viz-5: #2EA37A;
+    --viz-6: #A45C31;
+    --viz-7: #D36A96;
+    --viz-8: #B75F0B;
+    --viz-other: #71706B;
     --viz-accent: #3B93D5;
     --viz-accent-track: #1C3041;
-    --viz-seq-1: #172836; --viz-seq-2: #1B3850; --viz-seq-3: #1D486A; --viz-seq-4: #1E5A86;
+    --viz-seq-1: #172836; --viz-seq-2: #1C3951; --viz-seq-3: #204B6D; --viz-seq-4: #225E8B;
     --viz-created: var(--viz-1);
     --viz-closed: var(--viz-5);
   }
@@ -111,11 +112,6 @@
 @keyframes stats-bump {
   0% { color: var(--accent-text); transform: translateY(-3px); }
   100% { color: var(--text); transform: none; }
-}
-
-.stats-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 40px; align-items: start; }
-@container main (min-width: 1180px) {
-  .page--full .stats-cols { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
 }
 
 .stats-section { margin-top: 30px; min-width: 0; }
@@ -186,14 +182,14 @@
 .viz-hbar-bar {
   flex: none;
   width: calc((100% - 44px) * var(--f, 0));
-  height: 18px;
+  height: 14px;
   border-radius: 0 4px 4px 0; /* rounded data-end, square at the baseline */
   background: var(--viz-accent);
   transition: width var(--dur) var(--ease), filter var(--dur-fast) ease;
 }
 .viz-hbar-row.is-zero .viz-hbar-bar { display: none; }
 .viz-hbar-val, .viz-stack-total { flex: none; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text); }
-.viz-hbar-row.is-zero .viz-hbar-val { color: var(--text-faint); }
+.viz-hbar-row.is-zero .viz-hbar-val { color: var(--text-muted); }
 @media (hover: hover) { .viz-hbar-row:hover .viz-hbar-bar { filter: brightness(1.1) saturate(1.05); } }
 
 /* ── stacked bars ────────────────────────────────────────────────────────────────────────────────────────── */
@@ -202,21 +198,17 @@
   display: flex;
   gap: 2px; /* surface gap between segments — never a stroke */
   width: calc((100% - 40px) * var(--f, 0));
-  height: 20px;
+  height: 16px;
   transition: width var(--dur) var(--ease);
 }
 .viz-seg {
   flex: 1 1 0;
   min-width: 2px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   background: var(--k);
   transition: opacity var(--dur-fast) ease;
 }
 .viz-seg:last-child { border-radius: 0 4px 4px 0; }
 .viz-seg.is-dim { opacity: .42; }
-.viz-seg-label { color: var(--ink); font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; pointer-events: none; }
 .viz-stack-row.is-hot { background: var(--row-hover); }
 
 /* ── line chart ──────────────────────────────────────────────────────────────────────────────────────────── */
@@ -239,7 +231,6 @@
 /* ── tables (Notion table look from app.css .nt-*) ───────────────────────────────────────────────────────── */
 .viz-table-scroll { margin-top: 2px; }
 .stats .viz-table { width: 100%; min-width: 420px; }
-.stats .viz-heat { min-width: 640px; }
 .stats .stats-workload { min-width: 660px; }
 .viz-table .nt-th {
   height: auto;
@@ -252,9 +243,15 @@
 }
 .viz-table .nt-th .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .viz-th-first { width: 30%; }
-.viz-heat .viz-th-first { width: 180px; }
-.viz-heat .viz-th-num { width: 84px; }
-.viz-heat .viz-th-total { width: 72px; }
+/* heat table: content-sized columns (whole words only), the stream tags give way first */
+.stats .viz-heat { table-layout: auto; min-width: 560px; }
+.viz-heat .nt-th, .viz-heat .nt-cell { width: auto; padding-inline: 6px; }
+.viz-heat .viz-th-first { width: 100%; padding-left: 8px; }
+.viz-heat .viz-row-head { padding-left: 8px; max-width: 0; }
+.viz-heat .viz-row-head .tag { max-width: 100%; }
+.viz-heat .viz-th-num { font-size: var(--fs-xs); }
+.viz-colhead { white-space: normal; overflow-wrap: normal; word-break: normal; }
+.viz-colhead-dot { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--c-text); vertical-align: 1px; }
 .viz-th-num { text-align: right; }
 .viz-table .nt-cell { vertical-align: middle; }
 .viz-row-head { font-weight: 400; text-align: left; }

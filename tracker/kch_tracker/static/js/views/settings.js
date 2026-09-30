@@ -393,7 +393,8 @@ function OptionEditor({ anchor, kind, item, count, items, flags, isMe, onClose, 
       <label class="field"><span class="field-label">Эпоха</span>
         <select class="select" data-field="era" value=${era || ''} onChange=${(e) => {
           const v = e.currentTarget.value || null;
-          if (isMe && v) { actions.setMyEra(v); return; }
+          // my own era goes through person.prefs (optimistic: my theme / page switch at once)
+          if (isMe && v) { flags.run('era', v, () => actions.setMyEra(v).then((ok) => ({ ok }))); return; }
           upsert('era', v, { extra: { era: v } });
         }}>
           <option value="">По умолчанию (${eraStyle(defaultEraFor(item.value)).label})</option>
@@ -435,6 +436,7 @@ function OptionRow({ kind, item, count, items, canEdit, isMe, dragging, dy, onHa
   const [colors, setColors] = useState(false);
   const [inline, setInline] = useState(null); // inline rename draft
   const [inlineErr, setInlineErr] = useState(null);
+  const inlineDone = useRef(false);
   const moreRef = useRef(null);
   const swatchRef = useRef(null);
   const v = item.value;
@@ -478,14 +480,15 @@ function OptionRow({ kind, item, count, items, canEdit, isMe, dragging, dy, onHa
       });
     }
   };
+  const startInline = () => { inlineDone.current = false; setInlineErr(null); setInline(v); };
+  const cancelInline = () => { inlineDone.current = true; setInline(null); setInlineErr(null); };
   const commitInline = async () => {
-    if (inline == null) return;
+    if (inline == null || inlineDone.current) return;
     const nv = inline.trim();
-    if (nv === v) { setInline(null); return; }
+    if (nv === v) { cancelInline(); return; }
     const e = optionNameError(nv, items, v);
     if (e) { setInlineErr(e); return; }
-    setInline(null);
-    setInlineErr(null);
+    cancelInline();
     await rename(nv);
   };
 
@@ -506,11 +509,11 @@ function OptionRow({ kind, item, count, items, canEdit, isMe, dragging, dy, onHa
           onInput=${(e) => { setInline(e.currentTarget.value); setInlineErr(null); }}
           onBlur=${() => { if (!inlineErr) commitInline(); }}
           onKeyDown=${(e) => {
-            if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commitInline(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setInline(null); setInlineErr(null); }
+            if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commitInline(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelInline(); }
           }} />
         ${inlineErr ? html`<span class="field-hint is-error" role="alert">${inlineErr}</span>` : null}</span>`
       : (canEdit ? html`<button type="button" class="option-name" title="Переименовать" aria-label=${`Переименовать «${v}»`}
-          onClick=${() => setInline(v)}>${preview}</button>` : html`<span class="option-name">${preview}</span>`)}
+          onClick=${startInline}>${preview}</button>` : html`<span class="option-name">${preview}</span>`)}
     ${login ? html`<span class="option-login" title="Логин в SSO">${login}</span>` : null}
     <span class="spacer"></span>
     <span class="option-meta">
@@ -900,16 +903,16 @@ function AboutSection() {
       <div><div class="about-name">КЧ Трекер <span class="about-version" data-version>${version || ''}</span></div>
         <div class="setting-desc">Трекер задач команды КЧ: одна база задач, личные страницы, изменения — у всех сразу.</div></div></div>
     <div class="props about-props">
-      <div class="prop-row"><div class="prop-label"><${UiIcon} name="cloud" size=${16} />Соединение</div>
+      <div class="prop-row"><div class="prop-label"><${UiIcon} name="cloud" size=${16} /><span>Соединение</span></div>
         <div class="prop-value" data-about="conn">${text} · ${conn.mode === 'polling' ? 'режим опроса (каждые 3 с)' : 'поток событий (SSE)'}
           ${conn.status !== 'online' ? html` <button type="button" class="btn btn--sm" onClick=${() => retryNow()}>Повторить</button>` : null}</div></div>
-      <div class="prop-row"><div class="prop-label"><${UiIcon} name="hash" size=${16} />Событие сервера</div>
+      <div class="prop-row"><div class="prop-label"><${UiIcon} name="hash" size=${16} /><span>Номер события</span></div>
         <div class="prop-value" data-about="seq">№ ${conn.lastSeq}</div></div>
-      <div class="prop-row"><div class="prop-label"><${UiIcon} name="upload" size=${16} />Ждут отправки</div>
+      <div class="prop-row"><div class="prop-label"><${UiIcon} name="upload" size=${16} /><span>Ждут отправки</span></div>
         <div class="prop-value" data-about="pending">${conn.pending ? pendingText(conn.pending) : 'нет — всё сохранено'}
           ${conn.pending ? html` <button type="button" class="btn btn--sm" onClick=${() => retryNow()}>Отправить сейчас</button>
             <button type="button" class="btn btn--sm btn--danger" onClick=${discard}>Удалить…</button>` : null}</div></div>
-      <div class="prop-row"><div class="prop-label"><${UiIcon} name="monitor" size=${16} />Клиент</div>
+      <div class="prop-row"><div class="prop-label"><${UiIcon} name="monitor" size=${16} /><span>Клиент</span></div>
         <div class="prop-value"><code class="about-code">${sync.clientId || '—'}</code></div></div>
     </div>
     <h3 class="settings-subtitle">Установить на телефон</h3>
@@ -941,27 +944,37 @@ function SectionBody({ id, route }) {
   }
 }
 
-/** Phones: which stacked section is in view (for the nav strip). */
+/** Phones: which stacked section is being read (the last one whose top passed the upper part of the screen). */
 function useSpy(enabled) {
   const [cur, setCur] = useState(null);
   useEffect(() => {
-    if (!enabled || typeof IntersectionObserver === 'undefined') return undefined;
-    const root = document.getElementById('main-scroll');
-    const els = [...document.querySelectorAll('.settings-section[data-section]')];
-    const io = new IntersectionObserver((entries) => {
-      const vis = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-      if (vis.length) setCur(vis[0].target.dataset.section);
-    }, { root, rootMargin: '-45% 0px -50% 0px', threshold: 0 });
-    for (const el of els) io.observe(el);
-    return () => io.disconnect();
+    const root = enabled ? document.getElementById('main-scroll') : null;
+    if (!root) return undefined;
+    let raf = 0;
+    const calc = () => {
+      raf = 0;
+      const els = [...root.querySelectorAll('.settings-section[data-section]')];
+      if (!els.length) return;
+      const top = root.getBoundingClientRect().top;
+      const nav = root.querySelector('.settings-nav');
+      const line = top + (nav ? nav.offsetHeight : 0) + 72;
+      let id = els[0].dataset.section;
+      for (const el of els) if (el.getBoundingClientRect().top <= line) id = el.dataset.section;
+      if (root.scrollTop + root.clientHeight >= root.scrollHeight - 2) id = els[els.length - 1].dataset.section;
+      setCur(id);
+    };
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(calc); };
+    root.addEventListener('scroll', onScroll, { passive: true });
+    calc();
+    return () => { root.removeEventListener('scroll', onScroll); if (raf) cancelAnimationFrame(raf); };
   }, [enabled]);
-  return cur;
+  return [cur, setCur];
 }
 
 export default function View({ route }) {
   const mobile = useIsMobile();
   const section = sectionOf(route && route.params ? route.params.section : null);
-  const spy = useSpy(mobile);
+  const [spy, setSpy] = useSpy(mobile);
   const current = mobile ? (spy || route.params.section || 'profile') : section;
   const navRef = useRef(null);
 
@@ -970,21 +983,34 @@ export default function View({ route }) {
     if (!mobile || !route.params.section) return undefined;
     const t = setTimeout(() => {
       const el = document.getElementById('settings-' + sectionOf(route.params.section));
-      if (el) el.scrollIntoView({ block: 'start' });
+      const root = document.getElementById('main-scroll');
+      const nav = navRef.current;
+      if (el && root) root.scrollTop = el.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - (nav ? nav.offsetHeight : 0) - 8;
     }, 60);
     return () => clearTimeout(t);
   }, [mobile]);
   useEffect(() => {
-    if (!mobile || !navRef.current) return;
-    const a = navRef.current.querySelector('.is-selected');
-    if (a && a.scrollIntoView) a.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    // keep the current chip visible in the strip — scroll the strip only (scrollIntoView would also move the page)
+    const nav = navRef.current;
+    if (!mobile || !nav) return;
+    const a = nav.querySelector('.is-selected');
+    if (!a) return;
+    const nr = nav.getBoundingClientRect();
+    const ar = a.getBoundingClientRect();
+    if (ar.left < nr.left || ar.right > nr.right) nav.scrollLeft += ar.left - nr.left - 16;
   }, [current, mobile]);
 
   const jump = (e, id) => {
     if (!mobile) return;
     e.preventDefault();
     const el = document.getElementById('settings-' + id);
-    if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    const root = document.getElementById('main-scroll');
+    const nav = navRef.current;
+    if (el && root) {
+      const y = el.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop - (nav ? nav.offsetHeight : 0) - 8;
+      root.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+    }
+    setTimeout(() => setSpy(id), 0);
   };
   return html`<div class="settings" data-layout=${mobile ? 'mobile' : 'desktop'} data-section=${mobile ? undefined : section}>
     <h1 class="sr-only">Настройки</h1>

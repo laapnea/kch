@@ -56,7 +56,7 @@ export default function View() {
   const meName = me ? me.name : null;
   const myEra = me ? me.era : null;
   const cards = useMemo(() => peopleCards(tasks, dicts, today, meName, myEra), [tasks, dicts, today, meName, myEra]);
-  return html`<${Page} icon="👥" title="Люди"
+  return html`<${Page} icon="👥" title="Люди" full
     description="Личные страницы — это та же база задач, отфильтрованная по ответственному. У каждого своя эпоха: обложка, иконка и шрифт.">
     <div class="db kt-people">
       <div class="db-head">

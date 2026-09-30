@@ -23,7 +23,7 @@ import { openTask, setQuery } from '../core/router.js';
 import * as actions from '../core/actions.js';
 import { dictItems, KIND_LABELS, formatDateTime } from '../core/model.js';
 import { ensureCss } from '../lib/css.js';
-import { describeEvent, describeChange, pluralize, truncate, errorText } from '../components/format.js';
+import { describeEvent, pluralize, truncate, errorText } from '../components/format.js';
 import { Page } from '../components/page.js';
 import { Avatar, PersonChip } from '../components/person-chip.js';
 import { Tag } from '../components/tag.js';
@@ -189,7 +189,7 @@ function FilterPills({ actor, mine, type, onChange, people }) {
   ];
   const typeItems = FEED_TYPES.map((t) => ({ key: t.id, label: t.label, selected: t.id === type, onSelect: () => onChange({ type: t.id === 'all' ? null : t.id }) }));
   const any = !!(actor || mine || (type && type !== 'all'));
-  return html`<div class="filter-pills feed-filters" role="toolbar" aria-label="Фильтры ленты">
+  return html`<div class="filter-pills feed-filters" role="group" aria-label="Фильтры ленты">
     <${MenuButton} className=${'pill' + (actor ? ' pill--active' : '')} items=${personItems} placement="bottom-start" search=${people.length > 6}
       searchPlaceholder="Найти человека…" label=${'Человек: ' + (actor || 'все')}>
       <${UiIcon} name="user" size=${14} /><span class="pill-key">Человек:</span><span class="pill-val">${actor || 'Все'}</span><${UiIcon} name="chevron-down" size=${14} />
@@ -238,9 +238,7 @@ function useFeedEvents() {
         buffer.current = [];
         if (evs.length < PAGE_SIZE) setEnd(true);
       }, (e) => {
-        if (!alive.current) return;
-        setError(e);
-        setEvents((cur) => cur || null);
+        if (alive.current) setError(e);
       });
     };
     first();
@@ -369,7 +367,7 @@ export default function View({ route }) {
       text=${filtered && !end ? 'Среди загруженных событий таких нет — можно загрузить более ранние.' : null}
       actionLabel=${filtered ? 'Сбросить фильтры' : null} onAction=${() => setFilters({ actor: null, mine: false, type: null })} />`;
   } else {
-    content = html`<div class="feed" role="feed" aria-busy=${loadingMore ? 'true' : 'false'} aria-label="События">
+    content = html`<div class="feed" aria-label="События" aria-busy=${loadingMore ? 'true' : undefined}>
       ${groups.map((g) => html`<section key=${g.key} class="feed-group" aria-label=${g.label}>
         <h2 class="feed-day">${g.label}</h2>
         ${g.events.map((ev) => {

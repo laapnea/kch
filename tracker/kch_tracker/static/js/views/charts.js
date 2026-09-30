@@ -7,18 +7,17 @@
  * No dual axes. Tooltips never gate: every value is also on a label or in the table view.
  *
  *   import { HBars, StackBars, HeatTable, LineChart, Legend, Meter, ViewToggle, useStoredView, useWidth, useTip, Tip,
- *            niceTicks, shareText, labelFits, heatStep, statusSlots, slotVar, inkVar, OTHER_SLOT, weekLabel, weekRangeText,
+ *            niceTicks, shareText, heatStep, statusSlots, slotVar, OTHER_SLOT, weekLabel, weekRangeText,
  *            nearestIndex, xLabelEvery, VIZ_PALETTE, VIZ_SEQ } from './charts.js';
  *
  * Pure helpers (node-tested, tests/js/charts.test.mjs):
  *   niceTicks(max, target=4)       → {top, step, ticks:[0 … top]}  clean 1/2/5×10ⁿ steps, top ≥ max (max ≤ 0 → top 1)
  *   shareText(n, total)            → '27 %' (NBSP), '<1 %' for a tiny non-zero share, '0 %' when total is 0
- *   labelFits(text, px, {charPx=7.2, pad=10}) → can `text` sit INSIDE a mark px wide (measure-first rule)
  *   heatStep(n, max, steps=4)      → 0 (n = 0) | 1..steps  sequential bin of a heat-table cell
  *   statusSlots(dicts)             → Map(status value → categorical slot 0..7) in dictionary order over ALL items
  *                                    (inactive too, so a status becoming active never repaints the others);
  *                                    9th+ items → OTHER_SLOT. Unknown values are not in the map (→ OTHER_SLOT).
- *   slotVar(slot) / inkVar(slot)   → 'var(--viz-3)' / 'var(--viz-3-ink)'; OTHER_SLOT → 'var(--viz-other)' …
+ *   slotVar(slot)                  → 'var(--viz-3)'; OTHER_SLOT (or a 9th+ slot) → 'var(--viz-other)'
  *   weekLabel(iso)                 → '13 июл' ;  weekRangeText(mondayIso, today) → '21–27 сен' | '28 сен – 4 окт'
  *                                    | 'эта неделя'
  *   nearestIndex(x, x0, step, n)   → index of the nearest x position (crosshair snapping), clamped to 0..n-1
@@ -32,14 +31,15 @@
  *   useStoredView(key, fallback='chart') → [value, set]   per-viewer «Диаграмма / Таблица» choice (localStorage
  *                                    'kch_stats_views'; guarded — private mode just forgets it)
  * Components:
- *   HBars({rows:[{key, label(node), text, value, href, title?}], total, ariaLabel})
+ *   HBars({rows:[{key, label(node), text, value, href}], total, ariaLabel, unit(n) → noun for the tooltip})
  *       one series → one hue (--viz-accent); value at the bar tip; whole row = link + hover/focus tooltip
- *   StackBars({rows:[{key, label(node), text, href, segs:[{key, text, value, slot, href}]}], series:[{key, text, slot}], ariaLabel})
- *       absolute counts, segments in series order with 2 px gaps; inline labels only when they fit; row total at the
- *       tip; the row is the hit target (pointer x picks the segment; the tooltip lists the whole row, hovered first)
+ *   StackBars({rows:[{key, label(node), text, href, segs:[{key, text, value, slot, href}]}], series:[{key, text, slot}], ariaLabel, unit})
+ *       absolute counts, segments in series order with 2 px gaps; no number on every segment — the row total sits at
+ *       the tip, the legend + tooltip + table view carry the parts; the row is the hit target (pointer x picks the
+ *       segment, which a click then filters by; the tooltip lists the whole row, hovered segment first)
  *   HeatTable({rows:[{key, label(node), text, href}], cols:[{key, label(node), text}], get(r,c), href(r,c), rowTotals, colTotals, total, corner})
  *       Notion table (nt-table), cells tinted by a 4-step sequential ramp (--viz-seq-1..4), numbers in text ink
- *   LineChart({points:[{key, label, title}], series:[{key, label, color, values}], height=190, ariaLabel, unit})
+ *   LineChart({points:[{key, label, title}], series:[{key, label, color, values}], height=190, ariaLabel})
  *       SVG lines, hairline grid, one y axis, crosshair snapping to the nearest point + one tooltip for every
  *       series; ←/→/Home/End on the focused chart move the crosshair; direct end labels when they do not collide
  *   Legend({items:[{key, label(node), color, kind:'rect'|'line'}]}) · Meter({value 0..1, title})
@@ -61,8 +61,8 @@ export const VIZ_PALETTE = Object.freeze({
 });
 
 export const VIZ_SEQ = Object.freeze({
-  light: Object.freeze(['#E1F1FF', '#C0DFFA', '#9FCDF5', '#7CBBF0']),
-  dark: Object.freeze(['#172836', '#1B3850', '#1D486A', '#1E5A86']),
+  light: Object.freeze(['#E3F0FD', '#C0DDF7', '#9CCAF1', '#78B6EB']),
+  dark: Object.freeze(['#172836', '#1C3951', '#204B6D', '#225E8B']),
 });
 
 export const OTHER_SLOT = -1;
@@ -96,11 +96,6 @@ export function shareText(n, total) {
   return Math.round(p) + NBSP + '%';
 }
 
-export function labelFits(text, px, { charPx = 7.2, pad = 10 } = {}) {
-  const s = String(text == null ? '' : text);
-  return s.length > 0 && Number(px) >= s.length * charPx + pad;
-}
-
 export function heatStep(n, max, steps = 4) {
   const v = Number(n) || 0;
   const m = Number(max) || 0;
@@ -116,10 +111,6 @@ export function statusSlots(dicts) {
 
 export function slotVar(slot) {
   return slot >= 0 && slot < 8 ? `var(--viz-${slot + 1})` : 'var(--viz-other)';
-}
-
-export function inkVar(slot) {
-  return slot >= 0 && slot < 8 ? `var(--viz-${slot + 1}-ink)` : 'var(--viz-other-ink)';
 }
 
 function dm(iso) {
@@ -270,6 +261,11 @@ export function Meter({ value, title }) {
     aria-label=${title} title=${title}><span class="viz-meter-fill" style=${{ width: `${(v * 100).toFixed(2)}%` }}></span></span>`;
 }
 
+/** Focus tooltips only for keyboard focus (a click focuses the link too — the pointer already has its tooltip). */
+function keyboardFocus(e) {
+  try { return e.currentTarget.matches(':focus-visible'); } catch (err) { return true; }
+}
+
 function TipRow({ color, kind = 'line', value, label, strong = false }) {
   return html`<div class=${'viz-tip-row' + (strong ? ' is-strong' : '')}>
     ${color ? html`<span class=${'viz-key viz-key--' + kind} style=${{ '--k': color }} aria-hidden="true"></span>` : null}
@@ -291,7 +287,7 @@ export function HBars({ rows, total, ariaLabel, unit = (n) => String(n) }) {
           <a class=${'viz-hbar-row' + (r.value ? '' : ' is-zero')} href=${r.href} data-key=${r.key}
             aria-label=${`${r.text}: ${r.value}`}
             onPointerEnter=${(e) => show(e.currentTarget.querySelector('.viz-hbar-bar') || e.currentTarget, tipFor(r), { key: r.key })}
-            onFocus=${(e) => show(e.currentTarget.querySelector('.viz-hbar-bar') || e.currentTarget, tipFor(r), { key: r.key })}
+            onFocus=${(e) => keyboardFocus(e) && show(e.currentTarget.querySelector('.viz-hbar-bar') || e.currentTarget, tipFor(r), { key: r.key })}
             onBlur=${hide}>
             <span class="viz-hbar-label">${r.label}</span>
             <span class="viz-hbar-track">
@@ -307,9 +303,8 @@ export function HBars({ rows, total, ariaLabel, unit = (n) => String(n) }) {
 
 // ─── stacked horizontal bars (series = statuses) ──────────────────────────────────────────────────────────
 
-export function StackBars({ rows, series, ariaLabel, unit = (n) => String(n) }) {
+export function StackBars({ rows, series, ariaLabel, unit = () => '' }) {
   const { box, tip, show, hide } = useTip();
-  const [trackRef, trackW] = useWidth();
   const [hot, setHot] = useState(null); // {row, seg}
   const max = rows.reduce((m, r) => Math.max(m, r.segs.reduce((s, x) => s + x.value, 0)), 0);
   const order = new Map(series.map((s, i) => [s.key, i]));
@@ -317,12 +312,12 @@ export function StackBars({ rows, series, ariaLabel, unit = (n) => String(n) }) 
   const tipFor = (r, segKey) => {
     const tot = r.segs.reduce((s, x) => s + x.value, 0);
     const segs = r.segs.filter((s) => s.value > 0).slice().sort((a, b) => (a.key === segKey ? -1 : b.key === segKey ? 1 : 0));
-    return html`<div class="viz-tip-title">${r.text} · ${tot}</div>
+    return html`<div class="viz-tip-title">${r.text} · ${tot} ${unit(tot)}</div>
       ${segs.map((s) => html`<${TipRow} key=${s.key} color=${slotVar(s.slot)} kind="rect" value=${s.value}
         label=${`${s.text} · ${shareText(s.value, tot)}`} strong=${s.key === segKey} />`)}`;
   };
 
-  const segAt = (r, el, clientX) => {
+  const segAt = (el, clientX) => {
     const segEls = [...el.querySelectorAll('.viz-seg')];
     let best = null, bestD = Infinity;
     for (const s of segEls) {
@@ -335,7 +330,7 @@ export function StackBars({ rows, series, ariaLabel, unit = (n) => String(n) }) 
 
   const onMove = (r) => (e) => {
     const track = e.currentTarget.querySelector('.viz-stack-track');
-    const s = track ? segAt(r, track, e.clientX) : null;
+    const s = track ? segAt(track, e.clientX) : null;
     const segKey = s ? s.getAttribute('data-seg') : null;
     if (!hot || hot.row !== r.key || hot.seg !== segKey) setHot({ row: r.key, seg: segKey });
     show(s || e.currentTarget, tipFor(r, segKey), { key: r.key + '|' + segKey });
@@ -352,26 +347,22 @@ export function StackBars({ rows, series, ariaLabel, unit = (n) => String(n) }) 
 
   return html`<div class="viz viz-stack" ref=${box} onPointerLeave=${() => { hide(); setHot(null); }}>
     <ul class="viz-stack-list" aria-label=${ariaLabel}>
-      ${rows.map((r, ri) => {
+      ${rows.map((r) => {
         const tot = r.segs.reduce((s, x) => s + x.value, 0);
         const shown = r.segs.filter((s) => s.value > 0).sort((a, b) => (order.get(a.key) ?? 99) - (order.get(b.key) ?? 99));
-        const barPx = max > 0 && trackW ? (tot / max) * Math.max(0, trackW - 40) : 0;
-        const gaps = Math.max(0, shown.length - 1) * 2;
         return html`<li key=${r.key}>
           <a class=${'viz-stack-row' + (hot && hot.row === r.key ? ' is-hot' : '')} href=${r.href} data-key=${r.key}
             aria-label=${`${r.text}: ${tot} — ` + shown.map((s) => `${s.text} ${s.value}`).join(', ')}
             onPointerMove=${onMove(r)} onClick=${onClick(r)}
-            onFocus=${(e) => show(e.currentTarget.querySelector('.viz-stack-bar') || e.currentTarget, tipFor(r, null), { key: r.key })}
+            onFocus=${(e) => keyboardFocus(e) && show(e.currentTarget.querySelector('.viz-stack-bar') || e.currentTarget, tipFor(r, null), { key: r.key })}
             onBlur=${hide}>
             <span class="viz-stack-label">${r.label}</span>
-            <span class="viz-stack-track" ref=${ri === 0 ? trackRef : undefined}>
+            <span class="viz-stack-track">
               <span class="viz-stack-bar" style=${{ '--f': max > 0 ? (tot / max).toFixed(4) : 0 }}>
                 ${shown.map((s) => {
-                  const px = tot > 0 ? ((barPx - gaps) * s.value) / tot : 0;
                   const dim = hot && hot.row === r.key && hot.seg && hot.seg !== s.key;
                   return html`<span key=${s.key} class=${'viz-seg' + (dim ? ' is-dim' : '')} data-seg=${s.key}
-                    style=${{ flexGrow: s.value, '--k': slotVar(s.slot), '--ink': inkVar(s.slot) }}>
-                    ${labelFits(s.value, px) ? html`<span class="viz-seg-label">${s.value}</span>` : null}</span>`;
+                    style=${{ flexGrow: s.value, '--k': slotVar(s.slot) }}></span>`;
                 })}
               </span>
               <span class="viz-stack-total">${tot}</span>
@@ -403,7 +394,7 @@ export function HeatTable({ rows, cols, get, href, rowTotals, colTotals, total, 
             const step = heatStep(n, max);
             return html`<td key=${c.key} class=${'nt-cell nt-cell--num viz-heat-' + step}>
               ${n ? html`<a href=${href(r, c)} class="viz-cell-link" title=${cellTitle ? cellTitle(r, c, n) : `${r.text} · ${c.text}: ${n}`}>${n}</a>`
-                : html`<span class="faint" aria-label="0">—</span>`}</td>`;
+                : html`<span class="muted" aria-label="0">—</span>`}</td>`;
           })}
           <td class="nt-cell nt-cell--num viz-total">${rowTotals[r.key] || 0}</td>
         </tr>`)}
@@ -419,7 +410,7 @@ export function HeatTable({ rows, cols, get, href, rowTotals, colTotals, total, 
 
 // ─── line chart (weekly flow) ─────────────────────────────────────────────────────────────────────────────
 
-export function LineChart({ points, series, height = 190, ariaLabel, unit = (n) => String(n), today = null }) {
+export function LineChart({ points, series, height = 190, ariaLabel }) {
   const [wrapRef, width] = useWidth();
   const { box, tip, show, hide } = useTip();
   const [idx, setIdx] = useState(-1);
@@ -438,7 +429,7 @@ export function LineChart({ points, series, height = 190, ariaLabel, unit = (n) 
   const H = M.top + plotH + M.bottom;
 
   const tipFor = (i) => html`<div class="viz-tip-title">${points[i].title}</div>
-    ${series.map((s) => html`<${TipRow} key=${s.key} color=${s.color} value=${s.values[i]} label=${`${s.label} · ${unit(s.values[i])}`} />`)}`;
+    ${series.map((s) => html`<${TipRow} key=${s.key} color=${s.color} value=${s.values[i]} label=${s.label} />`)}`;
 
   const place = (i) => {
     setIdx(i);

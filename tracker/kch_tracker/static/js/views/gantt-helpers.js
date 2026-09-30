@@ -33,6 +33,7 @@
  * Rows
  *   appendUndated(rows, undatedTasks, {open, rowHeight, groupHeight}) → rows + «Без сроков» group at the bottom
  *   windowRows(rows, top, bottom) → [i0, i1)   rows intersecting [top, bottom) (binary search on y)
+ *   firstRowInView(rows, x0, x1) → the first task row whose bar / milestone intersects canvas-x [x0, x1) | null
  *   rowOrder(rows) → rows sorted by a STABLE key (groups first, then tasks by id) — DOM order that never moves a
  *                  node when the visual order changes (keeps focus and CSS transitions alive)
  *   colorNameFor(task, colorBy, dicts) → Notion color name of the bar ('default' for empty)
@@ -47,7 +48,8 @@
  *   scheduleFromDay(iso, scale) → {start_date, end_date}   «click an undated row to plan it» (3 / 7 / 14 days)
  *   changedBase(base, current, patch) → [fields changed by someone else since the drag started]
  * Dependencies
- *   depLinks(rows, {rowHeight}) → [{key, from, to, d, head, y0, y1}]   elbow arrows end(dep) → start(task)
+ *   depLinks(rows, {rowHeight}) → [{key, from, to, d, head, y0, y1, conflict}]   elbow arrows end(dep) → start(task);
+ *                  conflict: the task starts before its dependency ends (drawn in the warning color)
  * Warnings
  *   barWarnings(task, row) → [RU text]   Конец раньше начала / Дедлайн раньше конца / зависимость не закончена
  */
@@ -279,6 +281,16 @@ export function windowRows(rows, top, bottom) {
   return [i0, Math.max(i0, lo)];
 }
 
+export function firstRowInView(rows, x0, x1) {
+  for (const r of rows || []) {
+    if (r.type !== 'task' || !r.bar) continue;
+    const a = r.bar.milestone ? r.bar.x - 8 : r.bar.x;
+    const b = r.bar.milestone ? r.bar.x + 8 : r.bar.x + r.bar.w;
+    if (b > x0 && a < x1) return r;
+  }
+  return null;
+}
+
 export function rowOrder(rows) {
   return (rows || []).slice().sort((a, b) => {
     if (a.type !== b.type) return a.type === 'group' ? -1 : 1;
@@ -403,7 +415,7 @@ export function depLinks(rows, { rowHeight = ROW_H } = {}) {
         d = `M${sx} ${sy}H${sx + 10}V${yb}H${tx - 12}V${ty}H${tx - 2}`;
       }
       out.push({
-        key: depId + '>' + r.id, from: depId, to: r.id, d,
+        key: depId + '>' + r.id, from: depId, to: r.id, d, conflict: tx < sx,
         head: `M${tx - 7} ${ty - 4}L${tx - 1} ${ty}L${tx - 7} ${ty + 4}Z`,
         y0: Math.min(sy, ty, r.y), y1: Math.max(sy, ty, r.y + (r.h || rowHeight)),
       });

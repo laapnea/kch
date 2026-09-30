@@ -42,7 +42,8 @@
 /* ── people gallery ────────────────────────────────────────────────────────────── */
 .kt-people { margin-top: 8px; }
 .kt-people-count { color: var(--text-muted); font-size: var(--fs-sm); padding: 0 4px; }
-.kt-gallery { padding-top: 14px; }
+.kt-gallery { padding-top: 14px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+@container main (max-width: 599px) { .kt-gallery { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); } }
 .kt-person-card { text-decoration: none; }
 .kt-person-card:focus-visible { outline: none; box-shadow: var(--shadow-card), 0 0 0 2px var(--focus); }
 .kt-person-card .gallery-card-title { font-family: var(--page-font); font-size: 15px; }

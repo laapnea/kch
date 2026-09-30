@@ -189,7 +189,8 @@ button.option-name:focus-visible { outline: 2px solid var(--focus); outline-offs
 .about-name { font-size: var(--fs-md); font-weight: 600; }
 .about-version { color: var(--text-muted); font-weight: 400; }
 .about-props { font-family: var(--font-default); }
-.about-props .prop-value { flex-wrap: wrap; gap: 6px; line-height: 1.5; }
+.about-props .prop-value { flex-wrap: wrap; gap: 6px; line-height: 1.5; cursor: default; }
+@media (hover: hover) { .about-props .prop-value:hover { background: transparent; } }
 .install-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .install-card { padding: 12px 14px; border-radius: var(--radius); background: var(--callout-bg); }
 .install-title { display: flex; align-items: center; gap: 8px; font-weight: 600; }
@@ -222,6 +223,7 @@ button.option-name:focus-visible { outline: 2px solid var(--focus); outline-offs
   .option-name { max-width: 50%; }
   .option-login { display: none; }
   .install-grid { grid-template-columns: minmax(0, 1fr); }
+  .about-props .prop-label { width: 144px; }
   .settings-table th { width: 48%; }
 }
 @container app (max-width: 480px) {

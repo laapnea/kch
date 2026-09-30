@@ -23,8 +23,6 @@ from .helpers import DESKTOP, MOBILE, js_function, no_horizontal_scroll, shot, w
 pytestmark = pytest.mark.e2e
 E2E_PORTS = range(18110, 18120)
 
-# Stylesheets of the OTHER views (built in parallel by other agents): a missing one must not fail these tests.
-FOREIGN_CSS = r"Refused to apply style from '[^']*/css/views/(kanban|gantt|stats|feed|settings)\.css'"
 TIMEOUT = 20000
 
 
@@ -39,7 +37,6 @@ def person_path(name: str) -> str:
 
 
 def open_app(u, hash_: str = "#/backlog", *, rows: bool = True, theme: str | None = None):
-    u.errors.allow(FOREIGN_CSS)
     if theme:
         u.context.add_init_script(f"localStorage.setItem('kch_ui', JSON.stringify({{theme: '{theme}', themeChosen: true}}))")
     page = u.goto(hash_)
@@ -162,11 +159,8 @@ def test_header_menu_sort_hide_filter_and_view_options(server, user):
     page.wait_for_function("() => location.hash.includes('sort=-deadline')", timeout=5000)
     assert page.locator('.kt-table thead th[data-field="deadline"]').get_attribute("aria-sort") == "descending"
     tasks = sorted(api.tasks(), key=lambda t: t["rank"])
-    dated = sorted([t for t in tasks if t["deadline"]], key=lambda t: t["deadline"], reverse=True)
-    # stable: equal deadlines keep rank order
-    dated = sorted(dated, key=lambda t: (t["deadline"],), reverse=True)
-    expected = [t["id"] for t in sorted(dated, key=lambda t: (-int(t["deadline"].replace("-", "")), t["rank"]))]
-    expected += [t["id"] for t in tasks if not t["deadline"]]
+    dated = sorted([t for t in tasks if t["deadline"]], key=lambda t: (t["deadline"], -t["rank"]), reverse=True)
+    expected = [t["id"] for t in dated] + [t["id"] for t in tasks if not t["deadline"]]
     page.wait_for_function("(id) => document.querySelector('.kt-table tr.nt-row').dataset.taskId === id", arg=expected[0], timeout=5000)
     assert row_ids(page)[:12] == expected[:12]
     # the same menu removes the sort
@@ -278,7 +272,7 @@ def test_grouping_collapsible_groups_footer_count_archive_hint_and_calc(server, 
     live = api.tasks()
     empty = sum(1 for t in live if not t["status"])
     page.wait_for_function("() => document.querySelector('.kt-table tfoot [data-field=\"status\"]').textContent.includes('Пусто')", timeout=5000)
-    assert page.locator('.kt-table tfoot [data-field="status"]').inner_text().replace("\n", " ").split()[-1] == str(empty)
+    assert page.locator('.kt-table tfoot [data-field="status"] .kt-calc-value').inner_text() == str(empty)
     # the archive hint shows the archived rows (muted)
     hint.click()
     page.wait_for_function("() => location.hash.includes('archived=show')", timeout=5000)
@@ -293,7 +287,8 @@ def test_new_row_defaults_from_filters_edit_cells_owner_link_and_peek(server, us
     aida = user("Аида")
     api = server.api("Аида")
     stream = api.dict_values("stream")[0]
-    page = open_app(aida, f"#/backlog?status=Review&stream={quote(stream)}")
+    page = open_app(aida, f"#/backlog?status=Review&stream={quote(stream)}", rows=False)
+    page.wait_for_selector(".kt-table .nt-add-row", timeout=TIMEOUT)
     page.locator(".kt-table .nt-add-row .nt-add-label").click()
     page.wait_for_function("() => document.activeElement && document.activeElement.matches('.nt-add-input input')", timeout=5000)
     page.keyboard.type("Из строки с фильтрами")
@@ -303,13 +298,24 @@ def test_new_row_defaults_from_filters_edit_cells_owner_link_and_peek(server, us
     page.wait_for_selector(f'.kt-table tr.nt-row[data-task-id="{t["id"]}"]', timeout=10000)
     page.keyboard.press("Escape")
     # a multi-value filter can't pre-fill: the new task is hidden by the filters → a toast says so
-    open_app(aida, "#/backlog?status=Review,Blocked")
+    page = open_app(aida, "#/backlog?status=Review,Blocked", rows=False)
+    page.wait_for_selector(".kt-table .nt-add-row", timeout=TIMEOUT)
     page.locator(".kt-table .nt-add-row .nt-add-label").click()
+    page.wait_for_function("() => document.activeElement && document.activeElement.matches('.nt-add-input input')", timeout=5000)
     page.keyboard.type("Скрытая фильтрами")
     page.keyboard.press("Enter")
     hidden = wait_task(api, "Скрытая фильтрами")
-    page.wait_for_selector(".toast", has_text="скрыта фильтрами", timeout=10000)
+    page.locator(".toast", has_text="скрыта фильтрами").wait_for(timeout=10000)
     page.keyboard.press("Escape")
+
+    # filtered to nothing: the empty state is inside the table, header and «+ Новая» stay
+    page = open_app(aida, "#/backlog?q=" + quote("нет-такой-задачи-xyz"), rows=False)
+    page.wait_for_selector(".kt-table .kt-empty-row", timeout=TIMEOUT)
+    assert "Нет задач по этим фильтрам" in page.locator(".kt-empty-row").inner_text()
+    assert page.locator(".kt-table thead th").count() == 15 and page.locator(".kt-table .nt-add-row").count() == 1
+    page.locator(".kt-empty-row .empty-action").click()
+    page.wait_for_selector(".kt-table tr.nt-row", timeout=TIMEOUT)
+    assert "q=" not in page.url
 
     # click a cell → the Notion popover editor; the value lands on the server
     page = open_app(aida)
@@ -599,8 +605,16 @@ def test_many_tasks_are_windowed_and_stay_editable(server, user):
     open_view_options(page)
     view_menu_item(page, "Группировка").click()
     page.locator(".kt-view-menu .menu-item", has_text="Ответственный").click()
-    page.wait_for_selector('.kt-table tr.nt-group[data-group="Аида"]', timeout=5000)
+    owners = [p["value"] for p in api.bootstrap()["dicts"]["person"]]
+    used = {t["owner"] for t in api.tasks()}
+    first_owner = next(o for o in owners if o in used)
+    page.wait_for_selector(f'.kt-table tr.nt-group[data-group="{first_owner}"]', timeout=5000)
+    assert js(page, "() => document.querySelector('.kt-scroll').scrollTop") == 0
     assert page.locator(".kt-table tr.nt-row").count() < 120
+    # scrolling far down reaches the later groups (windowed across group headers)
+    js(page, "() => { const s = document.querySelector('.kt-scroll'); s.scrollTop = s.scrollHeight; return 1; }")
+    last_owner = [o for o in owners if o in used][-1] if None not in used else "__none__"
+    page.wait_for_selector(f'.kt-table tr.nt-group[data-group="{last_owner}"]', timeout=5000)
 
 
 # ─── screenshots (desktop + phone, light / dark / era pages) ─────────────────

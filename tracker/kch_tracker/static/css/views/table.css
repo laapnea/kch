@@ -11,10 +11,11 @@
  *   .kt-when                      «Когда» (computed); .is-warn = soft data-quality tint (also on date cells)
  *   .kt-calc-count .kt-arch-hint  footer «Количество N · скрыто в архиве: M»;  .kt-calc-btn «Подсчитать»
  *   .kt-group-none                «Без статуса» / «Без стрима» group label
+ *   .kt-empty-row                 «Нет задач по этим фильтрам» inside the table
  *   .kt-mtable .kt-mrow .kt-mcell .kt-m-line .kt-m-title .kt-m-meta   phones: the Notion mobile list
  */
 
-.kt-table { --nt-title-w: 360px; }
+.kt-table { --nt-title-w: 340px; }
 
 /* header: the whole cell is a button (keyboard + screen readers) */
 .kt-table .nt-th { padding: 0; }
@@ -40,7 +41,10 @@
 .kt-table .nt-cell .deps,
 .kt-table .nt-cell .prop-text { white-space: nowrap; }
 
-/* windowing spacers: no grid lines, no background */
+/* windowing spacers: no grid lines, no background — and never a scroll-anchoring node (after a jump into a
+   spacer, anchoring to it would chase the re-rendered slice down to the end of the list) */
+.kt-scroll { overflow-anchor: none; }
+.kt-spacer, .kt-spacer > td { overflow-anchor: none; }
 .kt-spacer > td {
   padding: 0;
   border: 0;
@@ -77,9 +81,6 @@
    (the ⚠ mark and the dotted underline come from app.css; hover still layers --row-hover on top) */
 .kt-table .nt-cell.is-warn { background-color: color-mix(in srgb, var(--warning) 9%, var(--bg)); }
 .kt-when { cursor: default; }
-
-/* the row open in the side peek */
-.kt-table .nt-row.is-selected > .nt-cell { background-image: linear-gradient(var(--row-selected), var(--row-selected)); }
 
 /* footer */
 .kt-calc-count { white-space: nowrap; }
@@ -169,3 +170,12 @@ button.kt-arch-hint:focus-visible { outline: none; border-radius: var(--radius-s
 .kt-mtable .nt-row[data-viewer] > .nt-cell--title::before { left: auto; right: 4px; top: 20px; }
 .kt-mtable .nt-footer > td { text-align: left; padding-left: 2px; }
 .kt-mtable .nt-group-head { padding-left: 0; }
+
+/* filtered to nothing: the empty state sits inside the table (header and «+ Новая» stay) */
+.kt-empty-row > td { padding: 0; border-bottom: 1px solid var(--divider); background: var(--bg); }
+.kt-empty-row .empty {
+  position: sticky;
+  left: 0;
+  width: min(560px, calc(100cqi - 2 * var(--bleed, 16px)));
+  padding: 28px 16px;
+}

@@ -143,7 +143,7 @@ function GroupHead({ row, group }) {
       : html`<${Tag} kind="stream" value=${row.value} />`;
   return html`<button type="button" class="nt-group-toggle" data-group-toggle=${row.value}
       aria-expanded=${row.collapsed ? 'false' : 'true'} aria-label=${(row.collapsed ? 'Развернуть группу ' : 'Свернуть группу ') + row.label}>
-      <${UiIcon} name=${row.collapsed ? 'triangle-right' : 'triangle-down'} size=${14} /></button>
+      <${UiIcon} name="triangle-right" size=${14} /></button>
     ${label}<span class="nt-group-count">${row.count}</span>`;
 }
 
@@ -152,12 +152,12 @@ const groupEq = (a, b) => a.row.y === b.row.y && a.row.count === b.row.count && 
 
 const GridGroupRow = memo(function GridGroupRow({ row, group, labelled }) {
   return html`<div class="tl-row tl-row--group" style=${`transform:translateY(${row.y}px)`} data-group=${row.value}>
-    ${labelled ? html`<div class="tl-group-label"><${GroupHead} row=${row} group=${group} /></div>` : null}
+    ${labelled ? html`<div class=${'tl-group-label nt-group' + (row.collapsed ? ' is-collapsed' : '')}><${GroupHead} row=${row} group=${group} /></div>` : null}
   </div>`;
 }, groupEq);
 
 const LeftGroupRow = memo(function LeftGroupRow({ row, group }) {
-  return html`<div class="tl-left-row tl-left-row--group" style=${`transform:translateY(${row.y}px)`} data-group=${row.value}>
+  return html`<div class=${'tl-left-row tl-left-row--group nt-group' + (row.collapsed ? ' is-collapsed' : '')} style=${`transform:translateY(${row.y}px)`} data-group=${row.value}>
     <${GroupHead} row=${row} group=${group} /></div>`;
 }, (a, b) => groupEq({ ...a, labelled: true }, { ...b, labelled: true }));
 
@@ -202,12 +202,13 @@ const GridRow = memo(function GridRow({ row, color, drag, ghostIso, tl, today, d
     const inside = H.labelFits(title, bar.w) || bar.w >= 160;
     const cls = ['tl-bar', 'tl-bar--' + color, bar.clippedLeft && 'is-clipped-l', bar.clippedRight && 'is-clipped-r',
       bar.invalid && 'is-invalid', bar.w < 24 && 'is-tiny', ...state].filter(Boolean).join(' ');
-    body = html`<div key="b" class=${cls} style=${`left:${bar.x}px;width:${bar.w}px`} data-bar="" data-task-id=${task.id}
+    body = html`<div key="b" class=${cls} style=${`left:${bar.x}px;width:${bar.w}px;--bx:${bar.x}px;--bw:${bar.w}px`} data-bar="" data-task-id=${task.id}
         role="button" tabindex="0" aria-label=${label} aria-keyshortcuts="Enter ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight">
       <span class="tl-bar-handle tl-bar-handle--start" aria-hidden="true"></span>
-      ${f.overdue ? html`<${UiIcon} name="clock" size=${14} class="tl-bar-icon" />` : null}
-      ${warns.length ? html`<span class="warn-mark tl-bar-warn" aria-hidden="true"><${UiIcon} name="warning" size=${13} /></span>` : null}
-      <span class="tl-bar-label">${inside ? title : ''}</span>
+      <span class="tl-bar-content">
+        ${f.overdue ? html`<${UiIcon} name="clock" size=${14} class="tl-bar-icon" />` : null}
+        ${warns.length ? html`<span class="warn-mark tl-bar-warn" aria-hidden="true"><${UiIcon} name="warning" size=${13} /></span>` : null}
+        <span class="tl-bar-label">${inside ? title : ''}</span></span>
       <span class="tl-bar-handle tl-bar-handle--end" aria-hidden="true"></span>
     </div>`;
     if (!inside) {
@@ -225,9 +226,9 @@ const GridRow = memo(function GridRow({ row, color, drag, ghostIso, tl, today, d
   if (row.outOfRange) {
     const s = taskSpan(task);
     const iso = s ? (row.outOfRange === 'before' ? s.end : s.start) : null;
-    off = html`<button key="x" type="button" class=${'tl-offscreen tl-offscreen--' + row.outOfRange} data-goto=${iso}
-      title=${'Показать: ' + H.spanText(s)}>
-      ${row.outOfRange === 'before' ? '← ' : ''}${H.shortDate(iso)} · ${title}${row.outOfRange === 'after' ? ' →' : ''}</button>`;
+    off = html`<div key="x" class=${'tl-offscreen-wrap tl-offscreen-wrap--' + row.outOfRange}>
+      <button type="button" class=${'tl-offscreen tl-offscreen--' + row.outOfRange} data-goto=${iso} title=${'Показать: ' + H.spanText(s)}>
+      ${row.outOfRange === 'before' ? '← ' : ''}${H.shortDate(iso)} · ${title}${row.outOfRange === 'after' ? ' →' : ''}</button></div>`;
   }
   let ghostBar = null;
   if (row.undated && ghostIso) {
@@ -322,7 +323,7 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
   const scrollRef = useRef(null);
   const canvasRef = useRef(null);
   const leftRef = useRef(null);
-  const anchorRef = useRef({ iso: today, frac: 0.22 });   // initial scroll: today near the left
+  const anchorRef = useRef({ iso: today, frac: 0.22, rows: true });   // initial scroll: today near the left
   const viewRef = useRef(null);                            // last visible start {iso, off}
   const dragRef = useRef(null);
   const suppressClick = useRef(false);
@@ -389,19 +390,25 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
     };
   };
 
-  const scrollToDate = (iso, frac = 0.25, smooth = true) => {
+  const scrollToDate = (iso, frac = 0.25, smooth = true, rowsToo = false) => {
     const el = scrollRef.current;
     const L = live.current;
     if (!el) return;
     if (iso < L.tl.from || iso > L.tl.to) {
-      anchorRef.current = { iso, frac };
+      anchorRef.current = { iso, frac, rows: rowsToo };
       setRange(H.includeDate(L.range, iso, 21));
       return;
     }
     const m = measure();
     const left = H.scrollLeftFor({ canvasLeft: m.canvasLeft, x: dateToX(L.tl, iso) + L.ppd / 2, stickyW: m.stickyW, clientW: m.clientW, frac });
-    if (smooth && !reducedMotion() && el.scrollTo) el.scrollTo({ left, behavior: 'smooth' });
-    else el.scrollLeft = left;
+    let top = m.scrollTop;
+    if (rowsToo) {
+      const g = H.visibleGrid({ ...m, scrollLeft: left });
+      const r = H.firstRowInView(L.rows, g.x0, g.x1);
+      if (r && (r.y < m.scrollTop || r.y > m.scrollTop + m.clientH - 120)) top = Math.max(0, r.y - H.ROW_H);
+    }
+    if (smooth && !reducedMotion() && el.scrollTo) el.scrollTo({ left, top, behavior: 'smooth' });
+    else { el.scrollLeft = left; el.scrollTop = top; }
   };
 
   const page = (dir) => {
@@ -437,9 +444,12 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
     const L = live.current;
     if (!el || !L.tl) return;
     const m = measure();
+    el.classList.toggle('is-scrolled-x', m.scrollLeft > 0);
     const q = Math.floor(m.scrollTop / WIN_STEP) * WIN_STEP;
     setWin((w) => (w.top === q && w.h === m.clientH ? w : { top: q, h: m.clientH }));
     const { x0, x1 } = H.visibleGrid(m);
+    // bars scrolled past their start keep the title visible: CSS limits the sticky title to the visible part
+    if (canvasRef.current) canvasRef.current.style.setProperty('--tl-x0', Math.round(x0) + 'px');
     const t = H.visibleTitle(L.tl, x0, x1);
     setTitle((cur) => (cur === t ? cur : t));
     const iso = xToDate(L.tl, Math.max(0, x0));
@@ -471,6 +481,12 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
       el.scrollLeft = H.scrollLeftFor({ canvasLeft: m.canvasLeft, x: dateToX(tl, a.iso) + ppd / 2, stickyW: m.stickyW, clientW: m.clientW, frac: a.frac });
     } else {
       el.scrollLeft = Math.max(0, m.canvasLeft + dateToX(tl, a.iso) + (a.off || 0) - m.stickyW);
+    }
+    if (a.rows) {
+      // …and vertically to the first bar visible there (older, finished work stays above, one scroll away)
+      const g = H.visibleGrid(measure());
+      const r = H.firstRowInView(live.current.rows, g.x0, g.x1);
+      el.scrollTop = r ? Math.max(0, r.y - H.ROW_H) : 0;
     }
     onScrollFrame();
   }, [tl, showTable]);
@@ -716,6 +732,7 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
       e.preventDefault();
       const patch = H.nudgePatch(row.task, e.key, e.shiftKey);
       if (Object.keys(patch).length) { focusId.current = id; actions.updateTask(id, patch); }
+      if (!hover || hover.id !== id) setHover({ id, el: bar, focus: true });   // keyboard use: show the dates
       return;
     }
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
@@ -807,7 +824,7 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
         ${H.TL_SCALES[scale].label}<${UiIcon} name="chevron-down" size=${14} /></${MenuButton}>
       <button type="button" class="icon-btn icon-btn--sm tl-nav" title="Назад" aria-label="Назад по времени" onClick=${() => page(-1)}>
         <${UiIcon} name="chevron-left" size=${16} /></button>
-      <button type="button" class="btn btn--ghost btn--sm tl-today-btn" onClick=${() => scrollToDate(today, 0.25)}>Сегодня</button>
+      <button type="button" class="btn btn--ghost btn--sm tl-today-btn" onClick=${() => scrollToDate(today, 0.25, true, true)}>Сегодня</button>
       <button type="button" class="icon-btn icon-btn--sm tl-nav" title="Вперёд" aria-label="Вперёд по времени" onClick=${() => page(1)}>
         <${UiIcon} name="chevron-right" size=${16} /></button>
       <${Toggle} class="tl-table-toggle" checked=${tableOn} onChange=${toggleTable} label=${html`<span class="muted">Показать таблицу</span>`} />
@@ -835,7 +852,7 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
             <div class=${'tl-grid tl-grid--' + scale} style=${gridStyle}>
               ${lines ? lines.map((x) => html`<span key=${'ml' + x} class="tl-mline" style=${`left:${x}px`}></span>`) : null}
               ${vLinks.length ? html`<svg class="tl-deps" width=${tl.width} height=${gridH} aria-hidden="true" focusable="false">
-                ${vLinks.map((l) => html`<g key=${l.key} data-dep=${l.key}><path class="tl-dep" d=${l.d} /><path class="tl-dep-head" d=${l.head} /></g>`)}
+                ${vLinks.map((l) => html`<g key=${l.key} data-dep=${l.key} class=${l.conflict ? 'is-conflict' : undefined}><path class="tl-dep" d=${l.d} /><path class="tl-dep-head" d=${l.head} /></g>`)}
               </svg>` : null}
               ${tl.todayX != null ? html`<div class="tl-today" style=${`left:${tl.todayX}px`}></div>` : null}
               ${ordered.map((r) => (r.type === 'group'

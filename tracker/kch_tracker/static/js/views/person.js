@@ -12,14 +12,17 @@
  * filter the linked view), then the linked database «↗ Задачи · Ответственный: <name>» (owner locked, archived
  * hidden by default, filters / sort / search in the URL like the backlog) with the view tabs
  *   Таблица    — backlog.js TaskTable locked to the owner («+ Новая» creates with owner = <name>)
- *   Доска      — kanban.js `Board` embedded when that module exports it, else a link to #/kanban?owner=<name>
- *   Хронология — gantt.js `Timeline` embedded when exported, else a link to #/gantt?owner=<name>
+ *   Доска      — kanban.js `Board` embedded (scope 'person', owner locked; its «···» = boardViewMenu) when that
+ *                module exports it, else a link card to #/kanban?owner=<name>
+ *   Хронология — gantt.js `Timeline` embedded (its «···» = timelineMenu; «Создать» plans from today) when
+ *                exported, else a link card to #/gantt?owner=<name>
+ *   (loaded lazily; an embedded view that throws falls back to the link card instead of breaking the page)
  * The active tab is kept in the URL (?view=board|timeline).
  */
 import { html, useMemo, useState, useEffect, useErrorBoundary } from '../lib/h.js';
 import { useTasks, useDicts, useMe, useToday } from '../core/store.js';
 import { useFilters, useRoute, hrefFor, setQuery } from '../core/router.js';
-import { dictItem, dictItems, statusRole, activeFilterCount, emptyFilters } from '../core/model.js';
+import { dictItem, dictItems, statusRole, activeFilterCount, emptyFilters, addDays } from '../core/model.js';
 import { eraStyle } from '../core/notion.js';
 import { eraFor, eraById } from '../core/eras.js';
 import { ensureCss } from '../lib/css.js';
@@ -27,7 +30,8 @@ import { Page, Callout } from '../components/page.js';
 import { DatabaseBlock, useSortParam } from '../components/database.js';
 import { EmptyState } from '../components/empty-state.js';
 import { usePeekList } from '../components/side-peek.js';
-import { ThemeScope } from '../components/theme.js';
+import { ThemeScope, useIsMobile } from '../components/theme.js';
+import { MenuButton } from '../components/menu.js';
 import { TaskTable, ViewOptions, useTableData } from './backlog.js';
 import { personKpis, eraLine, filtersKey } from './table-helpers.js';
 
@@ -42,42 +46,77 @@ const VIEWS = [
 
 // ─── embedded board / timeline (when the other views export an embeddable component) ─────────
 
-const embeds = {}; // kind → component | null
-const EMBED = {
-  board: { load: () => import('./kanban.js'), pick: (m) => (typeof m.Board === 'function' ? m.Board : null) },
-  timeline: { load: () => import('./gantt.js'), pick: (m) => (typeof m.Timeline === 'function' ? m.Timeline : null) },
-};
+const modules = {}; // kind → module | null (load failed)
+const LOADERS = { board: () => import('./kanban.js'), timeline: () => import('./gantt.js') };
 
-function useEmbed(kind) {
+/** The kanban.js / gantt.js module (undefined while loading, null if it failed). */
+function useViewModule(kind) {
   const [, force] = useState(0);
   useEffect(() => {
-    if (!EMBED[kind] || kind in embeds) return undefined;
+    if (!LOADERS[kind] || kind in modules) return undefined;
     let alive = true;
-    EMBED[kind].load().then((m) => { embeds[kind] = EMBED[kind].pick(m); }, () => { embeds[kind] = null; })
+    LOADERS[kind]().then((m) => { modules[kind] = m; }, () => { modules[kind] = null; })
       .then(() => { if (alive) force((n) => n + 1); });
     return () => { alive = false; };
   }, [kind]);
-  return kind in embeds ? embeds[kind] : undefined;
+  return kind in modules ? modules[kind] : undefined;
+}
+
+const fn = (x) => typeof x === 'function';
+/** What a module offers for embedding: {Comp, options: component for the «···» button | null}. */
+function embedOf(kind, m) {
+  if (!m) return null;
+  if (kind === 'board' && fn(m.Board)) {
+    return { Comp: m.Board, options: fn(m.useBoardPrefs) && fn(m.boardViewMenu) ? BoardOptions : null };
+  }
+  if (kind === 'timeline' && fn(m.Timeline)) {
+    return { Comp: m.Timeline, options: fn(m.useGanttPrefs) && fn(m.timelineMenu) ? TimelineOptions : null };
+  }
+  return null;
+}
+
+function BoardOptions({ m, lock }) {
+  const [prefs, setPrefs] = m.useBoardPrefs('person');
+  return html`<${MenuButton} items=${m.boardViewMenu(prefs, setPrefs, { lock })} title="Настройки представления" label="Настройки представления" />`;
+}
+
+function TimelineOptions({ m }) {
+  const [p] = m.useGanttPrefs();
+  const mobile = useIsMobile();
+  return html`<${MenuButton} items=${m.timelineMenu(p, { mobile })} title="Настройки представления" label="Настройки представления" />`;
 }
 
 /** Renders `children`, or `fallback` if they throw (another view's component must not break this page). */
-function SafeEmbed({ fallback, children }) {
+function SafeEmbed({ fallback = null, children }) {
   const [error] = useErrorBoundary((e) => { console.warn('person page: embedded view failed', e); }); // eslint-disable-line no-console
   return error ? fallback : children;
 }
 
-function LinkedView({ kind, name, tasks }) {
-  const Comp = useEmbed(kind);
+function LinkedView({ kind, name, tasks, all }) {
+  const m = useViewModule(kind);
   const v = VIEWS.find((x) => x.id === kind);
   const href = hrefFor(kind === 'board' ? 'kanban' : 'gantt', {}, { owner: name });
-  const fallback = html`<${EmptyState} icon=${v.icon} title=${`${v.label}: задачи ${name}`}
-    text=${`Откройте «${v.label}» базы «Задачи» с фильтром «Ответственный: ${name}».`} actionLabel=${`Открыть ${v.label.toLowerCase()}`} href=${href} />`;
-  if (Comp === undefined) return html`<div class="kt-embed-loading" aria-busy="true"></div>`;
-  if (!Comp) return html`<div class="kt-embed-link" data-embed=${kind}>${fallback}</div>`;
+  const fallback = html`<div class="kt-embed-link" data-embed=${kind}><${EmptyState} icon=${v.icon} title=${`${v.label}: задачи ${name}`}
+    text=${`Откройте «${v.label}» базы «Задачи» с фильтром «Ответственный: ${name}».`} actionLabel=${`Открыть ${v.label.toLowerCase()}`} href=${href} /></div>`;
+  if (m === undefined) return html`<div class="kt-embed-loading" aria-busy="true"></div>`;
+  const e = embedOf(kind, m);
+  if (!e) return fallback;
   const lock = { owner: name };
+  const { Comp } = e;
   return html`<div class="kt-embed" data-embed=${kind}><${SafeEmbed} fallback=${fallback}>
-    <${Comp} tasks=${tasks} lock=${lock} defaults=${lock} embedded />
+    ${kind === 'board'
+      ? html`<${Comp} tasks=${tasks} scope="person" lock=${lock} defaults=${lock} />`
+      : html`<${Comp} tasks=${tasks} allTasks=${all} embedded />`}
   </${SafeEmbed}></div>`;
+}
+
+/** The «···» button of the embedded view (its own view options), once the module is loaded. */
+function LinkedViewOptions({ kind, name }) {
+  const m = useViewModule(kind);
+  const e = embedOf(kind, m);
+  if (!e || !e.options) return null;
+  const Options = e.options;
+  return html`<${SafeEmbed}><${Options} m=${m} lock=${{ owner: name }} /></${SafeEmbed}>`;
 }
 
 // ─── KPIs ────────────────────────────────────────────────────────────────────
@@ -125,16 +164,17 @@ export default function View({ route: routeProp }) {
   const lock = { owner: name };
   const filtered = activeFilterCount({ ...filters, owner: [] }) > 0;
   const setView = (id) => setQuery({ view: id === 'table' ? null : id });
+  // «Создать» in the timeline plans the task from today (like the gantt view), always with owner = name
+  const newDefaults = view === 'timeline' ? { ...lock, start_date: today, end_date: addDays(today, 2) } : lock;
   const dbHref = hrefFor(view === 'board' ? 'kanban' : view === 'timeline' ? 'gantt' : 'backlog', {}, { owner: name });
 
   let body;
-  if (view !== 'table') body = html`<${LinkedView} kind=${view} name=${name} tasks=${tasks} />`;
-  else if (!tasks.length && filtered) {
-    body = html`<${EmptyState} title="Нет задач по этим фильтрам" actionLabel="Сбросить фильтры" onAction=${() => setFilters(emptyFilters())} />`;
-  } else {
+  if (view !== 'table') body = html`<${LinkedView} kind=${view} name=${name} tasks=${tasks} all=${all} />`;
+  else {
     body = html`<${TaskTable} tasks=${tasks} lock=${lock} defaults=${lock} settingsKey="person" label=${'Задачи · ' + name}
       filters=${filters} onFiltersChange=${setFilters} sort=${sort} onSortChange=${setSort}
-      archivedHidden=${archivedHidden} onShowArchived=${() => setFilters({ ...filters, archived: 'show' })} />`;
+      archivedHidden=${archivedHidden} onShowArchived=${() => setFilters({ ...filters, archived: 'show' })}
+      onResetFilters=${filtered ? () => setFilters(emptyFilters()) : null} />`;
   }
 
   return html`<${ThemeScope} era=${era} class="kt-person" data-person-page=${name}>
@@ -152,9 +192,10 @@ export default function View({ route: routeProp }) {
       </${Callout}>
       <${DatabaseBlock} title="Задачи" titleNote=${'Ответственный: ' + name} titleHref=${dbHref}
         views=${VIEWS} activeView=${view} onViewChange=${setView} locked=${['owner']}
-        filters=${filters} onFiltersChange=${setFilters} newDefaults=${lock}
+        filters=${filters} onFiltersChange=${setFilters} newDefaults=${newDefaults}
         showSort=${view === 'table'} sort=${sort} onSortChange=${setSort}
-        toolbarExtra=${view === 'table' ? html`<${ViewOptions} settingsKey="person" lock=${lock} />` : null}>
+        toolbarExtra=${view === 'table' ? html`<${ViewOptions} settingsKey="person" lock=${lock} />`
+          : html`<${LinkedViewOptions} key=${view} kind=${view} name=${name} />`}>
         ${body}
       </${DatabaseBlock}>
     </${Page}>

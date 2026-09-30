@@ -34,7 +34,7 @@
  * Every card carries data-task-id (the side peek never closes on it); the peek's ‹ › walk the board order.
  */
 import { html, useState, useRef, useMemo, useEffect, useLayoutEffect } from '../lib/h.js';
-import { store, useTasks, useDicts, useTask, useViewers, useRecentlyChanged, isRecentlyChanged } from '../core/store.js';
+import { store, useTasks, useDicts, useTask, useViewers, useRecentlyChanged, isRecentlyChanged, onTx } from '../core/store.js';
 import { useFilters, openTask } from '../core/router.js';
 import * as actions from '../core/actions.js';
 import {
@@ -72,6 +72,7 @@ const EDGE = 56;
 const MAX_SPEED = 22;
 const HELP_ID = 'kb-card-help';
 const TASKS_FORMS = ['задача', 'задачи', 'задач'];
+const MOVE_FIELDS = ['status', 'rank', 'owner', 'stream', 'archived'];
 
 // ─── view prefs (localStorage, per scope) ────────────────────────────────────
 
@@ -290,7 +291,7 @@ function ColumnHeader({ col, lanes, expandedAll, onAdd, onHide, onToggleAll }) {
     <span class="board-col-count" aria-label=${pluralize(col.total, TASKS_FORMS)}>${col.total}</span>
     <span class="board-col-actions">
       <${MenuButton} items=${items} className="icon-btn icon-btn--sm" label=${`Действия с группой «${col.label}»`} title="Действия с группой" />
-      ${!lanes ? html`<button type="button" class="icon-btn icon-btn--sm" title="Новая задача в группе" aria-label=${`Новая задача в группе «${col.label}»`}
+      ${!lanes ? html`<button type="button" class="icon-btn icon-btn--sm" title="Новая задача в начале группы" aria-label=${`Новая задача в начале группы «${col.label}»`}
         onClick=${onAdd}><${UiIcon} name="plus" size=${16} /></button>` : null}
     </span>
   </header>`;
@@ -490,6 +491,8 @@ function useCardDrag(boardRef, commit) {
     card.classList.remove('is-lifting');
     s.ghost = makeGhost(card, rect);
     placeGhost(s);
+    // mouse: keep receiving the pointer even outside the window (a release there still ends the drag)
+    if (!s.touch) { try { card.setPointerCapture(s.pointerId); } catch (e) { /* not active any more */ } }
     document.body.classList.add('kb-dragging');
     const b = boardRef.current;
     if (b) b.classList.add('is-dragging');
@@ -555,29 +558,53 @@ function useCardDrag(boardRef, commit) {
 
 // ─── FLIP: animate cards a teammate moved ────────────────────────────────────
 
-function useFlip(boardRef, dep, paused) {
-  const pos = useRef(new Map());
+function cardPos(root, id) {
+  const el = root.querySelector(`.board-card[data-task-id="${CSS.escape(id)}"]`);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (!r.width) return null;
+  const base = root.getBoundingClientRect();
+  return { el, x: r.left - base.left + root.scrollLeft, y: r.top - base.top + root.scrollTop };
+}
+
+/**
+ * Only the cards a TEAMMATE's event touches are measured: their "first" position is read in onTx — synchronously
+ * inside the store dispatch, before preact re-renders, so the DOM is still clean and the read costs no layout —
+ * and their "last" position after the board re-rendered (a 2000-task board no longer lays out every card per edit).
+ */
+function useFlip(boardRef, dep, pausedRef) {
+  const first = useRef(new Map());
+  useEffect(() => onTx((ev) => {
+    const root = boardRef.current;
+    if (!root || pausedRef.current || typeof ev.type !== 'string' || !ev.type.startsWith('task.')) return;
+    const id = ev.entity_id || (ev.payload && ev.payload.task && ev.payload.task.id);
+    if (!id || !isRecentlyChanged(id) || first.current.has(id)) return;
+    const ch = ev.payload && ev.payload.changes;
+    if (ev.type === 'task.updated' && ch && !MOVE_FIELDS.some((f) => f in ch)) return; // a text edit moves nothing
+    const p = cardPos(root, id);
+    if (p) first.current.set(id, { x: p.x, y: p.y });
+  }), []);
   useLayoutEffect(() => {
     const root = boardRef.current;
-    if (!root) return;
-    const base = root.getBoundingClientRect();
+    const todo = first.current;
+    if (!root || !todo.size) return;
+    first.current = new Map();
     let reduce = false;
     try { reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { reduce = false; }
-    const next = new Map();
-    for (const el of root.querySelectorAll('.board-card[data-task-id]')) {
-      const r = el.getBoundingClientRect();
-      if (!r.width) continue;
-      const id = el.getAttribute('data-task-id');
-      const p = { x: r.left - base.left + root.scrollLeft, y: r.top - base.top + root.scrollTop };
-      next.set(id, p);
-      const old = pos.current.get(id);
-      if (!paused && !reduce && old && typeof el.animate === 'function' && isRecentlyChanged(id)
-        && (Math.abs(old.x - p.x) > 2 || Math.abs(old.y - p.y) > 2)) {
-        el.animate([{ transform: `translate(${old.x - p.x}px, ${old.y - p.y}px)` }, { transform: 'none' }],
-          { duration: 360, easing: 'cubic-bezier(.2, .8, .2, 1)' });
-      }
+    if (reduce || pausedRef.current) return;
+    for (const [id, old] of todo) {
+      const p = cardPos(root, id);
+      if (!p || typeof p.el.animate !== 'function' || (Math.abs(old.x - p.x) <= 2 && Math.abs(old.y - p.y) <= 2)) continue;
+      const el = p.el;
+      // while it flies across other columns it stays on top and never catches a click meant for another card
+      el.style.pointerEvents = 'none';
+      el.style.zIndex = '3';
+      const anim = el.animate([{ transform: `translate(${old.x - p.x}px, ${old.y - p.y}px)` }, { transform: 'none' }],
+        { duration: 360, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+      const done = () => { el.style.pointerEvents = ''; el.style.zIndex = ''; };
+      anim.onfinish = done;
+      anim.oncancel = done;
     }
-    pos.current = next;
   }, [dep]);
 }
 
@@ -653,7 +680,9 @@ export function Board({
 
   const dnd = useCardDrag(boardRef, commitDrop);
   const drag = dnd.drag;
-  useFlip(boardRef, board, !!drag);
+  const draggingRef = useRef(false);
+  draggingRef.current = !!drag;
+  useFlip(boardRef, board, draggingRef);
 
   useLayoutEffect(() => {
     const a = focusAdd.current;

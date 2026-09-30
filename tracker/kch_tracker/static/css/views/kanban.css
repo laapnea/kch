@@ -24,7 +24,7 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
 /* column header: sticky while the column scrolls, opaque version of the column tint */
 .board-col > .board-col-header {
   position: sticky;
-  top: 0;
+  top: -12px;           /* the sticky rectangle excludes the board's 12 px top padding: stick at its very top */
   z-index: 2;
   margin: 0 -6px;
   padding: 0 8px;
@@ -101,7 +101,10 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
 .board-card:focus-visible .board-card-menu, .board-card-menu.is-open, .board-card-menu[aria-expanded="true"] { opacity: 1; }
 
 /* ── ghost & placeholder ─────────────────────────────────────────────────────────────────────────── */
-.kb-drag-layer { position: fixed; inset: 0; z-index: var(--z-overlay); pointer-events: none; }
+/* zero-size, transparent host: it only carries the scope (data-theme / data-era) — a re-themed subtree would
+   otherwise paint its page background over the whole screen (themes.css) */
+.kb-drag-layer { position: fixed; left: 0; top: 0; width: 0; height: 0; overflow: visible; z-index: var(--z-overlay);
+  pointer-events: none; background: transparent; }
 .kb-drag-layer .kb-ghost {
   position: fixed;
   left: 0;
@@ -189,7 +192,7 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
 .board-grid { flex: none; display: flex; flex-direction: column; gap: 4px; }
 .board-head {
   position: sticky;
-  top: 0;
+  top: -12px;
   z-index: 3;
   display: flex;
   gap: 12px;
@@ -241,7 +244,7 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
   .board-lane-toggle { width: 44px; height: 44px; }
 }
 @media (hover: none) {
-  .board-card-menu { opacity: 1; box-shadow: none; background: transparent; }
+  .board-card-menu { opacity: 1; box-shadow: none; background: transparent; color: var(--text-faint); }
 }
 
 /* priority on cards: flag + label without the sheet's «1 - » prefix (the top priority's flag is red) */

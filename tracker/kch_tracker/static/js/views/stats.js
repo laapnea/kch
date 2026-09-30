@@ -35,7 +35,7 @@ import { useTasks, useDicts, useToday } from '../core/store.js';
 import { useFilters, personHref, navigate } from '../core/router.js';
 import { computeStats, STAT_LABELS } from '../core/stats.js';
 import {
-  NONE, applyFilters, normalizeFilters, filtersToParams, statusRole, dictColor, whenText, startOfWeek, weekdayIndex,
+  NONE, applyFilters, normalizeFilters, filtersToParams, statusRole, dictColor, whenText, diffDays, startOfWeek, weekdayIndex,
   WEEKDAYS_SHORT_RU, noneLabel,
 } from '../core/model.js';
 import { notionColorName } from '../core/notion.js';
@@ -146,7 +146,7 @@ export function statCards(stats, { scope, dicts, today, live = [] }) {
     },
     {
       key: 'overdue', color: 'red', label: 'Просрочено', value: k.overdue,
-      sub: od ? `самая давняя: ${whenText(od.deadline, today)}` : 'всё в срок', href: tableHref(scope, { overdue: true }),
+      sub: od ? `самая давняя — ${diffDays(od.deadline, today)} дн.` : 'всё в срок', href: tableHref(scope, { overdue: true }),
     },
     {
       key: 'dueWeek', color: 'orange', label: 'Дедлайн ≤ 7 дн.', value: k.dueWeek,
@@ -163,11 +163,11 @@ export function statCards(stats, { scope, dicts, today, live = [] }) {
 
 const QUALITY = [
   ['noStatus', 'no_status', 'статус не выбран'],
-  ['noStream', 'no_stream', 'стрим не указан'],
-  ['noOwner', 'no_owner', 'нет ответственного'],
+  ['noStream', 'no_stream', 'не привязаны к стриму'],
+  ['noOwner', 'no_owner', 'никто не назначен'],
   ['noDates', 'no_dates', 'пустое «Начало»'],
-  ['deadlineBeforeEnd', 'deadline_before_end', 'дедлайн наступает раньше конца'],
-  ['endBeforeStart', 'end_before_start', 'конец раньше начала'],
+  ['deadlineBeforeEnd', 'deadline_before_end', 'конец позже дедлайна'],
+  ['endBeforeStart', 'end_before_start', 'даты перепутаны'],
 ];
 
 export function qualityRows(stats, scope) {
@@ -175,7 +175,8 @@ export function qualityRows(stats, scope) {
     key, label: STAT_LABELS[key], hint, value: stats.quality[key], href: tableHref(scope, { quality: q }),
   }));
   rows.push({
-    key: 'archived', label: STAT_LABELS.archived, hint: 'скрыты из подсчётов', value: stats.quality.archived,
+    key: 'archived', label: STAT_LABELS.archived,
+    hint: scope.archived === 'hide' ? 'не входят в подсчёты' : 'входят в подсчёты', value: stats.quality.archived,
     href: tableHref({ ...scope, archived: 'only' }),
   });
   return rows;
@@ -249,6 +250,13 @@ function StatusLabel({ value }) {
   return html`<${Tag} kind="status" value=${value} size="sm" />`;
 }
 
+/** Compact column head of the heat table: a dot in the status's Notion color + the name (may wrap). */
+function StatusHead({ value, dicts }) {
+  if (value === NONE) return html`<span class="viz-colhead stats-none">${noneLabel('status')}</span>`;
+  return html`<span class="viz-colhead"><span class=${'viz-colhead-dot color--' + notionColorName(dictColor(dicts, 'status', value))}
+    aria-hidden="true"></span>${value}</span>`;
+}
+
 function StreamLabel({ value }) {
   if (value === NONE) return html`<span class="stats-none">${noneLabel('stream')}</span>`;
   return html`<${Tag} kind="stream" value=${value} size="sm" />`;
@@ -304,7 +312,7 @@ function MatrixSection({ stats, scope, dicts }) {
         <${StackBars} rows=${rows} series=${series} ariaLabel="Задачи по стримам и статусам" unit=${taskWord} />`
       : html`<${HeatTable} ariaLabel="Задачи по стримам и статусам" corner="Стрим"
           rows=${rows.map((r) => ({ key: r.key, text: r.text, label: r.label, href: r.href }))}
-          cols=${series.map((s) => ({ key: s.key, text: s.text, label: html`<${StatusLabel} value=${s.key} />` }))}
+          cols=${series.map((s) => ({ key: s.key, text: s.text, label: html`<${StatusHead} value=${s.key} dicts=${dicts} />` }))}
           get=${(r, c) => ss.matrix[r.key][c.key] || 0}
           href=${(r, c) => tableHref(scope, { stream: [r.key], status: [c.key] })}
           rowTotals=${ss.rowTotals} colTotals=${ss.totals} total=${ss.total} />`}
@@ -313,12 +321,12 @@ function MatrixSection({ stats, scope, dicts }) {
 
 // ── «Нагрузка по исполнителям»
 const WL_COLS = [
-  { key: 'total', label: 'Всего', w: 7 },
-  { key: 'active', label: 'Активных', w: 16 },
-  { key: 'noStatus', label: 'Без статуса', w: 9 },
-  { key: 'overdue', label: 'Просрочено', w: 10 },
-  { key: 'dueWeek', label: 'Дедлайн ≤ 7 дн.', w: 10 },
-  { key: 'done', label: 'Выполнено', w: 10 },
+  { key: 'total', label: 'Всего', w: 8 },
+  { key: 'active', label: 'Активных', w: 19 },
+  { key: 'noStatus', label: 'Без статуса', w: 10 },
+  { key: 'overdue', label: 'Просрочено', w: 13 },
+  { key: 'dueWeek', label: 'Дедлайн ≤ 7 дн.', w: 13 },
+  { key: 'done', label: 'Выполнено', w: 13 },
 ];
 
 function WorkloadSection({ stats, scope }) {
@@ -333,12 +341,12 @@ function WorkloadSection({ stats, scope }) {
   const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
   const onSort = (key) => setSort((s) => (!s || s.key !== key ? { key, dir: 'desc' } : s.dir === 'desc' ? { key, dir: 'asc' } : null));
   const hrefOf = (r) => (r.person === NONE ? tableHref(scope, { owner: [NONE] }) : personHref(r.person));
-  const num = (v, cls = '') => (v ? html`<span class=${cls}>${v}</span>` : html`<span class="faint">0</span>`);
+  const num = (v, cls = '') => (v ? html`<span class=${cls}>${v}</span>` : html`<span class="muted">0</span>`);
   const note = 'Как лист «Нагрузка»: полоса — активные задачи относительно самого загруженного. Строка открывает личную страницу.';
   return html`<${Section} id="stats-workload" title="Нагрузка по исполнителям" note=${note}>
     <div class="nt-scroll viz-table-scroll">
       <table class="nt-table viz-table stats-workload" aria-label="Нагрузка по исполнителям">
-        <colgroup><col style="width:28%" />${WL_COLS.map((c) => html`<col key=${c.key} style=${{ width: c.w + '%' }} />`)}</colgroup>
+        <colgroup><col style="width:24%" />${WL_COLS.map((c) => html`<col key=${c.key} style=${{ width: c.w + '%' }} />`)}</colgroup>
         <thead><tr>
           <th class="nt-th viz-th-first" scope="col"><span class="nt-th-inner"><${UiIcon} name="user" /><span>Исполнитель</span></span></th>
           ${WL_COLS.map((c) => {
@@ -382,7 +390,7 @@ function QualitySection({ stats, scope }) {
   const issues = rows.filter((r) => r.key !== 'archived').reduce((s, r) => s + r.value, 0);
   return html`<${Section} id="stats-quality" title="Качество данных"
     note=${issues ? 'Задачи, которым не хватает свойств. Нажмите на строку, чтобы открыть их в таблице.' : 'Все задачи заполнены — проверки чистые.'}>
-    <${Callout} icon=${issues ? '🧹' : '✨'} color=${issues ? 'yellow' : 'green'} class="stats-quality">
+    <${Callout} icon=${issues ? '🧹' : '✨'} class="stats-quality">
       <ul class="stats-qlist">
         ${rows.map((r) => html`<li key=${r.key}>
           <a class=${'stats-qrow' + (r.value ? '' : ' is-clean')} href=${r.href} data-quality=${r.key}>
@@ -419,7 +427,7 @@ function FlowSection({ stats, today }) {
     toggle=${html`<${ViewToggle} value=${mode} onChange=${setMode} label="Поток: вид" />`}>
     ${mode === 'chart'
       ? html`<${Legend} items=${legend} label="Серии" />
-        <${LineChart} points=${points} series=${series} unit=${taskWord} today=${today}
+        <${LineChart} points=${points} series=${series}
           ariaLabel=${`Поток по неделям: создано ${sum(created)}, закрыто ${sum(closed)} за ${weeks.length} ${plural(weeks.length, ['неделю', 'недели', 'недель'])}`} />`
       : html`<div class="nt-scroll viz-table-scroll"><table class="nt-table viz-table" aria-label="Поток по неделям">
           <thead><tr><th class="nt-th viz-th-first" scope="col">Неделя</th><th class="nt-th viz-th-num" scope="col">Создано</th>
@@ -463,12 +471,10 @@ export default function View() {
         ? html`<${EmptyState} emoji="📭" title="Нет задач по этим фильтрам"
             text="Статистика появится, как только в выборке будут задачи." actionLabel="Сбросить фильтры"
             onAction=${() => setFilters({ ...filters, stream: [], owner: [], archived: 'hide' })} />`
-        : html`<div class="stats-cols">
-            <${StatusSection} stats=${stats} scope=${scope} />
-            <${QualitySection} stats=${stats} scope=${scope} />
-          </div>
+        : html`<${StatusSection} stats=${stats} scope=${scope} />
           <${MatrixSection} stats=${stats} scope=${scope} dicts=${dicts} />
           <${WorkloadSection} stats=${stats} scope=${scope} />
+          <${QualitySection} stats=${stats} scope=${scope} />
           <${FlowSection} stats=${stats} today=${today} />`}
     </div>
   </${Page}>`;
