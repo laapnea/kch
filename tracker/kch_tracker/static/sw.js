@@ -1,23 +1,42 @@
 /*
  * sw.js — КЧ Трекер service worker (PWA / offline shell).
  *
- * - Versioned cache of the app shell (best-effort precache: a missing file never breaks install).
- * - Same-origin GETs inside the scope (navigations, js, css, icons, vendor): NETWORK-FIRST,
- *   the fresh response is stored; when the network fails → cached copy; navigations fall back
- *   to the cached index.html (the app then shows its offline state and keeps the outbox).
+ * - Versioned cache of the app shell. Install precaches the SHELL list AND everything reachable
+ *   from it: index.html's <script src>/<link href> and, recursively, every relative ES-module
+ *   import (`import … from './x.js'`, `import './x.js'`, `import('./x.js')`) — so all views and
+ *   components are cached on the very first visit and after every update, without keeping a
+ *   file list in sync by hand. Best effort: a file that fails to download is taken from the
+ *   previous cache version if it has it, and never breaks the install.
+ * - Same-origin GETs inside the scope (navigations, js, css, icons, vendor): NETWORK-FIRST, the
+ *   fresh response is stored. The cached copy is used when the network fails, when the server
+ *   answers 5xx (e.g. nginx 502 while the tracker restarts), or when the network is slower than
+ *   NETWORK_TIMEOUT_MS (half-open VPN) — the late response still refreshes the cache. After such a
+ *   failure the next requests (for 30 s) wait only DEGRADED_TIMEOUT_MS before using the cache, so a
+ *   deep module graph does not add 4 s per import level.
+ *   Navigations fall back to the cached index.html (the app then shows its offline state and
+ *   keeps the outbox).
  * - NEVER intercepts api/* (commands, SSE stream, bootstrap, export …) — they always hit the network.
  * - Old kch-shell-* caches are deleted on activate; skipWaiting + clients.claim → updates apply at once.
  * - All paths are relative to the registration scope, so the app works under a reverse-proxy sub-path.
  * Register from the page with: navigator.serviceWorker.register('sw.js')  (relative URL).
- * Bump VERSION when the shell file list changes (network-first keeps online users fresh anyway).
+ * Bump VERSION on every release (network-first keeps online users fresh anyway).
  */
 /* eslint-env serviceworker */
 'use strict';
 
-const VERSION = '1.0.0-1';
+const VERSION = '1.0.0-2';
 const PREFIX = 'kch-shell-';
 const CACHE = PREFIX + VERSION;
+const NETWORK_TIMEOUT_MS = 4000;
+// After a timeout / network error / 5xx the network is presumed bad for a while: requests that
+// have a cached copy then wait only DEGRADED_TIMEOUT_MS (instead of 4 s per module-import level).
+const DEGRADED_TIMEOUT_MS = 400;
+const DEGRADED_FOR_MS = 30000;
+let degradedUntil = 0;
+const MAX_PRECACHE = 300; // safety cap for the import crawl
 
+// Entry points (+ the SPEC §9 module layout, so a view/component is cached even if it is only
+// loaded lazily through a computed import path). Missing files are skipped.
 const SHELL = [
   './',
   'index.html',
@@ -37,6 +56,14 @@ const SHELL = [
   'js/core/router.js',
   'js/core/actions.js',
   'js/components/icons.js',
+  'js/views/backlog.js',
+  'js/views/person.js',
+  'js/views/gantt.js',
+  'js/views/kanban.js',
+  'js/views/stats.js',
+  'js/views/feed.js',
+  'js/views/settings.js',
+  'js/views/login.js',
   'vendor/preact.module.js',
   'vendor/hooks.module.js',
   'vendor/htm.module.js',
@@ -63,19 +90,89 @@ function isApi(rel) {
   return rel === 'api' || rel.startsWith('api/');
 }
 
+// ─── import-graph discovery (install time) ─────────────────────────────────
+
+const JS_SPEC_RES = [
+  /\bimport\s*(?:[\w*${}\s,]+?\s*from\s*)?['"]([^'"\n]+)['"]/g, // import x from '…' / import '…'
+  /\bexport\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^}]*\})\s*from\s*['"]([^'"\n]+)['"]/g, // export … from '…'
+  /\bimport\s*\(\s*['"]([^'"\n]+)['"]\s*\)/g, // import('…')
+];
+const HTML_REF_RE = /<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["']([^"']+)["']/gi;
+
+/** Relative specifiers a JS module / HTML page references. */
+function referencedPaths(text, kind) {
+  const out = [];
+  const res = kind === 'html' ? [HTML_REF_RE] : JS_SPEC_RES;
+  for (const re of res) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text))) out.push(m[1]);
+  }
+  return out;
+}
+
+function kindOf(rel) {
+  if (rel === '' || rel.endsWith('/') || rel.endsWith('.html')) return 'html';
+  if (rel.endsWith('.js') || rel.endsWith('.mjs')) return 'js';
+  return null;
+}
+
+async function precache(cache) {
+  const scope = scopeUrl();
+  const seen = new Set();
+  const queue = [];
+  const enqueue = (href) => {
+    let url;
+    try { url = new URL(href, scope); } catch (_) { return; }
+    url.hash = '';
+    const rel = relPath(url);
+    if (rel === null || isApi(rel) || seen.has(url.href) || seen.size >= MAX_PRECACHE) return;
+    seen.add(url.href);
+    queue.push(url);
+  };
+  for (const p of SHELL) enqueue(new URL(p, scope).href);
+
+  const fetchOne = async (url) => {
+    const req = new Request(url.href, { cache: 'reload', credentials: 'same-origin' });
+    let res = null;
+    try {
+      res = await fetch(req);
+    } catch (_) {
+      res = null;
+    }
+    if (res && res.ok) {
+      const kind = kindOf(relPath(url) || '');
+      if (kind) {
+        let text = '';
+        try { text = await res.clone().text(); } catch (_) { text = ''; }
+        for (const spec of referencedPaths(text, kind)) {
+          // bare specifiers ('preact') and absolute URLs to other origins are not ours
+          if (/^[a-z][a-z0-9+.-]*:/i.test(spec) && !spec.startsWith(scope.origin)) continue;
+          if (kind === 'js' && !/^\.{0,2}\//.test(spec)) continue;
+          enqueue(new URL(spec, url).href);
+        }
+      }
+      await cache.put(req, res);
+      return;
+    }
+    // network failed / 404 / 5xx: keep the copy of the previous version, if any
+    try {
+      const old = await caches.match(req, { ignoreSearch: false });
+      if (old) await cache.put(req, old);
+    } catch (_) { /* ignore */ }
+  };
+
+  // breadth-first, a few requests in parallel
+  while (queue.length) {
+    const batch = queue.splice(0, 6);
+    await Promise.all(batch.map((u) => fetchOne(u).catch(() => {})));
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    const scope = scopeUrl();
-    await Promise.all(SHELL.map(async (path) => {
-      try {
-        const req = new Request(new URL(path, scope).href, { cache: 'reload', credentials: 'same-origin' });
-        const res = await fetch(req);
-        if (res && res.ok) await cache.put(req, res);
-      } catch (_) {
-        /* best effort — runtime caching fills the gaps */
-      }
-    }));
+    try { await precache(cache); } catch (_) { /* best effort — runtime caching fills the gaps */ }
     await self.skipWaiting();
   })());
 });
@@ -106,28 +203,67 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(networkFirst(req, event));
 });
 
+/** Cached copy for req (navigations: the exact page, else the cached shell). */
+async function cachedFor(cache, req) {
+  const hit = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
+  if (hit) return hit;
+  if (req.mode === 'navigate') {
+    const scope = scopeUrl();
+    return (await cache.match(new URL('index.html', scope).href)) || (await cache.match(scope.href)) || null;
+  }
+  return null;
+}
+
+function offlinePage() {
+  return new Response(
+    '<!doctype html><meta charset="utf-8"><title>КЧ Трекер</title><p style="font:16px system-ui;padding:24px">Нет связи с сервером. Проверьте VPN и обновите страницу.</p>',
+    { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+  );
+}
+
 async function networkFirst(req, event) {
   const cache = await caches.open(CACHE);
-  try {
+  const keepAlive = (p) => { if (event && typeof event.waitUntil === 'function') event.waitUntil(p); };
+
+  // the network attempt; stores good responses in the cache
+  const network = (async () => {
     const res = await fetch(req);
     if (res && res.ok && (res.type === 'basic' || res.type === 'default')) {
       const copy = res.clone();
-      const put = cache.put(req, copy).catch(() => {});
-      if (event && typeof event.waitUntil === 'function') event.waitUntil(put);
+      keepAlive(cache.put(req, copy).catch(() => {}));
     }
     return res;
-  } catch (err) {
-    const hit = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
-    if (hit) return hit;
-    if (req.mode === 'navigate') {
-      const scope = scopeUrl();
-      const shell = (await cache.match(new URL('index.html', scope).href)) || (await cache.match(scope.href));
-      if (shell) return shell;
-      return new Response(
-        '<!doctype html><meta charset="utf-8"><title>КЧ Трекер</title><p style="font:16px system-ui;padding:24px">Нет связи с сервером. Проверьте VPN и обновите страницу.</p>',
-        { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
-      );
-    }
-    return Response.error();
+  })();
+  network.catch(() => {}); // a late failure after the timeout must not be unhandled
+
+  let timer = null;
+  const TIMEOUT = {};
+  const wait = Date.now() < degradedUntil ? DEGRADED_TIMEOUT_MS : NETWORK_TIMEOUT_MS;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMEOUT), wait); });
+  let res;
+  try {
+    res = await Promise.race([network, timeout]);
+  } catch (_) {
+    res = null; // network error
+  } finally {
+    clearTimeout(timer);
   }
+  if (res === TIMEOUT || !res || res.status >= 500) degradedUntil = Date.now() + DEGRADED_FOR_MS;
+  else degradedUntil = 0; // the network answered in time
+
+  if (res === TIMEOUT) {
+    const cached = await cachedFor(cache, req);
+    if (cached) {
+      keepAlive(network.catch(() => {})); // let the slow response still refresh the cache
+      return cached;
+    }
+    try { res = await network; } catch (_) { res = null; } // nothing cached: keep waiting
+  }
+  if (res && res.status < 500) return res; // ok, 3xx, 4xx: the server's answer
+  // network error or 5xx (proxy up, backend down): prefer what we have
+  const cached = await cachedFor(cache, req);
+  if (cached) return cached;
+  if (res) return res;
+  if (req.mode === 'navigate') return offlinePage();
+  return Response.error();
 }

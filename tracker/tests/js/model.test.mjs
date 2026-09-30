@@ -446,3 +446,50 @@ test('ranks, cellText, jiraHref, initials, compareIds', () => {
   assert.ok(M.compareIds('T-01', 'T-2') < 0);
   assert.equal(M.taskNum('T-07'), 7);
 });
+
+// ─── regressions (adversarial review) ────────────────────────────────────────
+
+test('fast date arithmetic equals Date.UTC over years 0100–9999; invalid → null, never garbage', () => {
+  const DAY = 86400000;
+  const ref = (n) => {
+    const t = new Date(n * DAY);
+    return String(t.getUTCFullYear()).padStart(4, '0') + '-' + String(t.getUTCMonth() + 1).padStart(2, '0') + '-' + String(t.getUTCDate()).padStart(2, '0');
+  };
+  const lo = M.dayNumber('0100-01-01'), hi = M.dayNumber('9999-12-31');
+  assert.equal(ref(lo), '0100-01-01');
+  assert.equal(ref(hi), '9999-12-31');
+  for (let n = lo; n <= hi; n += (n > -800 && n < 25000 ? 1 : 29)) {
+    const iso = M.isoFromDayNumber(n);
+    assert.equal(iso, ref(n));
+    assert.equal(M.dayNumber(iso), n);
+  }
+  for (const bad of ['2026-02-29', '1900-02-29', '2026-13-01', '2026-00-10', '2026-04-31', '0000-01-01', '2026-9-30', '2026/09/30', 'abcd-ef-gh', '', null, 5, {}]) {
+    assert.equal(M.dayNumber(bad), null, String(bad));
+  }
+  assert.equal(M.isISODate('2024-02-29'), true);
+  assert.equal(M.addDays('2026-01-01', 1e9), null);
+  assert.equal(M.addDays('9999-12-31', 1), null);
+  assert.equal(M.addDays('0001-01-01', -1), null);
+  assert.equal(M.addDays('2026-09-30T23:00:00Z', 1), '2026-10-01'); // leading date of a timestamp
+  assert.equal(M.diffDays(' 2026-09-30', '2026-10-02'), 2);
+  assert.equal(M.endOfMonth('2100-02-03'), '2100-02-28');
+  assert.equal(M.endOfMonth('2000-02-03'), '2000-02-29');
+  assert.equal(M.startOfWeek('2026-10-04'), '2026-09-28');
+  assert.equal(M.dayNumberOfTimestamp('garbage'), null);
+  assert.equal(M.resolveToday('bogus'), M.todayISO());
+  assert.equal(M.resolveToday('2026-01-02'), '2026-01-02');
+});
+
+test('edge inputs do not throw: sortTasks(null opts), taskFlags(null), temp ids sort last by id', () => {
+  const ts = [task({ id: 'T-7', num: 7 }), task({ id: 'tmp-5aa1', num: null }), task({ id: 'T-3', num: 3 })];
+  assert.deepEqual(M.sortTasks(ts, null, DICTS).map((t) => t.id), ['T-3', 'T-7', 'tmp-5aa1']); // same rank → id; temp last
+  assert.deepEqual(M.sortTasks(ts, { key: 'id' }, DICTS).map((t) => t.id), ['T-3', 'T-7', 'tmp-5aa1']);
+  assert.deepEqual(M.sortTasks(ts, { key: 'id', dir: 'desc' }, DICTS).map((t) => t.id), ['T-7', 'T-3', 'tmp-5aa1']);
+  assert.equal(M.taskNum('tmp-5aa1'), Infinity);
+  const f = M.taskFlags(null, DICTS, '2026-09-30');
+  assert.equal(f.overdue, false);
+  assert.equal(f.noStatus, true);
+  assert.equal(M.taskFlags(task({ deadline: '2026-09-01' }), DICTS, 'bogus').overdue, false);
+  assert.equal(M.MONTHS_SHORT_NOM_RU[4], 'май');
+  assert.equal(M.formatDateLong('2026-05-03'), '3 мая 2026');
+});

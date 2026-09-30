@@ -619,8 +619,8 @@ def _scan(ws: Any, *, min_row: int, max_col: int, key_cols: Iterable[int] | None
         out.extend(found)
         if warn:
             a, b = found[0][0], found[-1][0]
-            rows_txt = f"строка {a}" if a == b else f"строки {a}–{b}"
-            warn(f"«{ws.title}»: {rows_txt} — ниже {limit}+ пустых строк от остальной таблицы; "
+            rows_txt = f"строка {a} отделена" if a == b else f"строки {a}–{b} отделены"
+            warn(f"«{ws.title}»: {rows_txt} от остальной таблицы более чем {limit} пустыми строками — "
                  "данные прочитаны, проверьте, не случайные ли это строки")
     return out
 

@@ -521,12 +521,12 @@ def test_empty_run_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [{"ID": "T-1", "Задача": "до пропуска"}] + [{}] * 400 + [{"ID": "T-2", "Задача": "после 400 пустых"}]
     data = mini_workbook(rows)
     r = parse_workbook(data)
-    assert [t["id"] for t in r.tasks] == ["T-1", "T-2"] and not warn_with(r, "пустых строк")
+    assert [t["id"] for t in r.tasks] == ["T-1", "T-2"] and not warn_with(r, "пустыми строками")
     # past the limit the rest of the sheet is peeked at in the raw XML, and rows found there are read too
     monkeypatch.setattr(xlsx_io, "EMPTY_RUN_LIMIT", 100)
     r = parse_workbook(data)
     assert [t["id"] for t in r.tasks] == ["T-1", "T-2"]
-    assert warn_with(r, "«Бэклог»: строка 403", "пустых строк", "прочитаны")
+    assert warn_with(r, "«Бэклог»: строка 403", "пустыми строками", "прочитаны")
 
 
 def test_rows_after_a_huge_gap_are_not_dropped() -> None:
@@ -542,7 +542,7 @@ def test_rows_after_a_huge_gap_are_not_dropped() -> None:
     r = parse_workbook(mini_workbook([{"ID": "T-1", "Задача": "первая"}], extra=far_rows))
     assert [(t["id"], t["title"], t["owner"]) for t in r.tasks] == [("T-1", "первая", None),
                                                                     ("T-2", "далеко внизу", "Аида")]
-    assert warn_with(r, "«Бэклог»: строки 2104–2200", "пустых строк")
+    assert warn_with(r, "«Бэклог»: строки 2104–2200", "пустыми строками")
     assert warn_with(r, "строка 2200", "нет названия задачи")
 
 
@@ -556,7 +556,7 @@ def test_peek_ignores_blank_leftovers_below_the_limit(monkeypatch: pytest.Monkey
     monkeypatch.setattr(xlsx_io, "EMPTY_RUN_LIMIT", 50)
     r = parse_workbook(mini_workbook([{"ID": "T-1", "Задача": "одна"}], extra=leftovers))
     assert [t["id"] for t in r.tasks] == ["T-1"]
-    assert not warn_with(r, "пустых строк") and r.summary["blank_rows_ignored"] == 0
+    assert not warn_with(r, "пустыми строками") and r.summary["blank_rows_ignored"] == 0
 
 
 @pytest.mark.parametrize("attrs, inner, blank", [
@@ -590,7 +590,7 @@ def test_person_sheet_rows_after_a_huge_gap_reach_drift(monkeypatch: pytest.Monk
                                      extra=person))
     assert [(d["task_id"], d["field"], d["backlog"], d["sheet"], d["row"]) for d in r.drift] == \
         [("T-2", "status", "Backlog", "Done", 500)]
-    assert warn_with(r, "«Аида»: строка 500", "пустых строк")
+    assert warn_with(r, "«Аида»: строка 500", "пустыми строками")
 
 
 def test_chart_sheets_are_ignored() -> None:

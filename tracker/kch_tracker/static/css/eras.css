@@ -1,8 +1,8 @@
 /*
  * eras.css — theme variable sets (SPEC §10).
  *
- * Applied with <html data-era="red">; any subtree can override: <section class="era-scope" data-era="lover">
- * (base.css gives .era-scope the era's background/text/font). No data-era → the neutral
+ * Applied with <html data-era="red">; any subtree can override: <section data-era="lover">
+ * (base.css gives every [data-era] element the era's background/text/font). No data-era → the neutral
  * Material-like default (light; dark when the OS prefers dark or <html data-theme="dark">).
  *
  * Palettes are our own interpretation of each era's mood — no album art, lyrics or logos.

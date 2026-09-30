@@ -40,9 +40,9 @@
  */
 
 import {
-  todayISO, addDays, diffDays, startOfWeek, endOfWeek, startOfMonth, endOfMonth, weekdayIndex,
-  formatDate, MONTHS_RU, MONTHS_SHORT_RU, WEEKDAYS_SHORT_RU, isISODate, minISO, maxISO,
-  groupTasks, parseDeps, dictColor, compareISO, NONE,
+  addDays, diffDays, startOfWeek, endOfWeek, startOfMonth, endOfMonth, weekdayIndex,
+  formatDate, MONTHS_RU, MONTHS_SHORT_NOM_RU, WEEKDAYS_SHORT_RU, isISODate, minISO, maxISO,
+  groupTasks, parseDeps, dictColor, compareISO, dayNumber, resolveToday, NONE,
 } from './model.js';
 
 export const GANTT_SCALES = Object.freeze({
@@ -66,8 +66,8 @@ function isoWeek(iso) {
 
 /** Build header columns and scale for [from, to]. */
 export function buildTimeline({ from, to, scale = 'day', today, pxPerDay } = {}) {
-  const sc = GANTT_SCALES[scale] ? scale : 'day';
-  const t0 = today == null ? todayISO() : today;
+  const sc = Object.prototype.hasOwnProperty.call(GANTT_SCALES, scale) ? scale : 'day';
+  const t0 = resolveToday(today);
   let a = isISODate(from) ? from : null;
   let b = isISODate(to) ? to : null;
   if (!a && !b) { a = startOfWeek(t0); b = addDays(a, 27); }
@@ -123,7 +123,7 @@ export function buildTimeline({ from, to, scale = 'day', today, pxPerDay } = {})
       const end = endOfMonth(iso);
       const n = diffDays(iso, end) + 1;
       const col = {
-        iso, label: capitalize(MONTHS_SHORT_RU[+iso.slice(5, 7) - 1]), sublabel: iso.slice(0, 4),
+        iso, label: capitalize(MONTHS_SHORT_NOM_RU[+iso.slice(5, 7) - 1]), sublabel: iso.slice(0, 4),
         isWeekend: false, isToday: t0 >= iso && t0 <= end, x: diffDays(a, iso) * ppd, w: n * ppd, days: n,
       };
       if (iso.slice(0, 4) !== prevYear) { col.monthLabel = iso.slice(0, 4); prevYear = iso.slice(0, 4); }
@@ -155,6 +155,11 @@ export function dateToX(timeline, iso) {
   return d === null ? null : d * timeline.pxPerDay;
 }
 
+/** Fast x of an epoch-day number (see model.dayNumber) given the timeline's own day number. */
+function xOfDay(dayN, fromN, ppd) {
+  return (dayN - fromN) * ppd;
+}
+
 /** Day under x, clamped to the timeline range. */
 export function xToDate(timeline, x) {
   const n = Math.floor((Number(x) || 0) / timeline.pxPerDay);
@@ -166,7 +171,7 @@ export function xToDate(timeline, x) {
 export function autoRange(tasks, today, {
   padBefore = 7, padAfter = 14, maxPast = 365, maxFuture = 365, minDays = 28,
 } = {}) {
-  const t0 = today == null ? todayISO() : today;
+  const t0 = resolveToday(today);
   const dates = [];
   for (const t of tasks || []) {
     if (!t) continue;
@@ -185,6 +190,7 @@ export function autoRange(tasks, today, {
 
 /** Date span of a task, see module header. */
 export function taskSpan(task) {
+  if (!task || typeof task !== 'object') return null;
   const s = isISODate(task.start_date) ? task.start_date : null;
   const e = isISODate(task.end_date) ? task.end_date : null;
   const d = isISODate(task.deadline) ? task.deadline : null;
@@ -198,36 +204,43 @@ export function taskSpan(task) {
   return null;
 }
 
-function sortKey(task) {
-  const sp = taskSpan(task);
-  return sp ? sp.start : null;
-}
-
-/** Rows (groups + tasks) with bar geometry, see module header. */
+/** Rows (groups + tasks) with bar geometry, see module header. O(n log n); every task's span is computed once. */
 export function layoutBars(tasks, timeline, {
   groupBy = 'none', dicts, collapsed = [], includeUndated = false, order = 'start',
   allTasks, rowHeight = ROW_HEIGHT, groupHeight = GROUP_HEIGHT,
 } = {}) {
+  if (!timeline || typeof timeline !== 'object') return [];
   const ppd = timeline.pxPerDay;
   const width = timeline.width;
-  const collapsedSet = new Set(collapsed instanceof Set ? [...collapsed] : collapsed || []);
+  const fromN = dayNumber(timeline.from);
+  if (fromN === null || !(ppd > 0)) return [];
+  const collapsedSet = new Set(collapsed instanceof Set ? [...collapsed] : Array.isArray(collapsed) ? collapsed : []);
+  const src = Array.isArray(tasks) ? tasks : [];
   const lookup = new Map();
-  for (const t of allTasks || tasks || []) if (t) lookup.set(t.id, t);
+  for (const t of Array.isArray(allTasks) ? allTasks : src) if (t && typeof t === 'object') lookup.set(t.id, t);
 
-  let list = (tasks || []).filter(Boolean);
-  if (!includeUndated) list = list.filter((t) => taskSpan(t) !== null);
-  if (order === 'start') {
-    list = list.map((t, i) => ({ t, i, k: sortKey(t) }))
-      .sort((A, B) => compareISO(A.k, B.k) || (Number(A.t.rank) - Number(B.t.rank)) || A.i - B.i)
-      .map((x) => x.t);
+  const spans = new Map(); // task → span|null (computed once)
+  let entries = [];
+  for (let i = 0; i < src.length; i++) {
+    const t = src[i];
+    if (!t || typeof t !== 'object') continue;
+    const span = taskSpan(t);
+    if (!span && !includeUndated) continue;
+    spans.set(t, span);
+    entries.push({ t, i, k: span ? span.start : null });
   }
+  if (order === 'start') {
+    entries.sort((A, B) => compareISO(A.k, B.k) || (Number(A.t.rank) - Number(B.t.rank)) || A.i - B.i);
+  }
+  const list = entries.map((e) => e.t);
+  entries = null;
 
   const taskRow = (t, group) => {
-    const span = taskSpan(t);
+    const span = spans.get(t);
     let bar = null, outOfRange = null;
     if (span) {
-      const x0 = dateToX(timeline, span.start);
-      const x1 = dateToX(timeline, span.end) + ppd; // inclusive end
+      const x0 = xOfDay(dayNumber(span.start), fromN, ppd);
+      const x1 = xOfDay(dayNumber(span.end), fromN, ppd) + ppd; // inclusive end
       if (span.milestone) {
         const cx = x0 + ppd / 2;
         if (x0 < 0) outOfRange = 'before';
@@ -245,8 +258,9 @@ export function layoutBars(tasks, timeline, {
       if (bar) bar.color = dictColor(dicts, 'status', t.status);
     }
     let deadlineX = null;
-    if (isISODate(t.deadline)) {
-      const dx = dateToX(timeline, t.deadline);
+    const dn = isISODate(t.deadline) ? dayNumber(t.deadline) : null;
+    if (dn !== null) {
+      const dx = xOfDay(dn, fromN, ppd);
       if (dx >= 0 && dx < width) deadlineX = dx + ppd / 2;
     }
     const deps = parseDeps(t.depends_on);

@@ -214,3 +214,17 @@ test('autoRange: covers tasks and today, padded, whole weeks, clamped', () => {
   const tl = buildTimeline({ ...far, scale: 'day', today: '2026-09-30' });
   assert.ok(tl.days < 800);
 });
+
+// ─── regressions (adversarial review) ────────────────────────────────────────
+
+test('month headers use nominative month names; bogus inputs do not throw', () => {
+  const tl = buildTimeline({ from: '2026-01-01', to: '2026-12-31', scale: 'month', today: '2026-05-10' });
+  assert.deepEqual(tl.columns.map((c) => c.label), ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек']);
+  const bogus = buildTimeline({ today: 'bogus' });
+  assert.ok(bogus.days >= 28);
+  assert.equal(buildTimeline({ scale: '__proto__', from: '2026-01-01', to: '2026-01-10', today: '2026-01-05' }).scale, 'day');
+  assert.equal(taskSpan(null), null);
+  assert.deepEqual(layoutBars(null, bogus), []);
+  assert.deepEqual(layoutBars([null, 5, T({ start_date: '2026-01-01' })], null), []);
+  assert.deepEqual(autoRange(null, 'bogus').from.length, 10);
+});

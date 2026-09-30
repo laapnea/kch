@@ -36,8 +36,23 @@
 
 import {
   NONE, DICT_FIELD, dictItems, dictColor, isFinalStatus, statusRole, taskFlags, noneLabel,
-  todayISO, startOfWeek, addDays, isoDateOfTimestamp, compareISO, valueLabel,
+  startOfWeek, addDays, compareISO, valueLabel, resolveToday, dayNumber, dayNumberOfTimestamp,
 } from './model.js';
+
+// Plain objects used as maps keyed by dictionary values. Keys are created with defineProperty,
+// so even a value named '__proto__' becomes an ordinary own property (reads/writes then work).
+const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+function setKey(obj, k, v) {
+  if (k === '__proto__') Object.defineProperty(obj, k, { value: v, writable: true, enumerable: true, configurable: true });
+  else obj[k] = v;
+  return v;
+}
+
+function incKey(obj, k) {
+  if (hasOwn(obj, k)) obj[k] += 1;
+  else setKey(obj, k, 1);
+}
 
 export const STAT_LABELS = Object.freeze({
   total: 'Всего задач',
@@ -72,7 +87,8 @@ function keyOf(v) {
 export function countBy(tasks, field, dicts, { withNone = true, includeEmpty = true } = {}) {
   const kind = DICT_FIELD[field];
   const counts = new Map();
-  for (const t of tasks) {
+  for (const t of Array.isArray(tasks) ? tasks : []) {
+    if (!t || typeof t !== 'object') continue;
     const k = keyOf(t[field]);
     counts.set(k, (counts.get(k) || 0) + 1);
   }
@@ -106,9 +122,10 @@ export function countBy(tasks, field, dicts, { withNone = true, includeEmpty = t
 }
 
 /** Full statistics object (see the module header). */
-export function computeStats(tasks, dicts, today, { includeArchived = false, weeks = 12 } = {}) {
-  const t0 = today == null ? todayISO() : today;
-  const all = Array.isArray(tasks) ? tasks.filter(Boolean) : [];
+export function computeStats(tasks, dicts, today, opts) {
+  const { includeArchived = false, weeks = 12 } = opts && typeof opts === 'object' ? opts : {};
+  const t0 = resolveToday(today);
+  const all = Array.isArray(tasks) ? tasks.filter((t) => t && typeof t === 'object') : [];
   const live = includeArchived ? all : all.filter((t) => !t.archived);
 
   // flags computed once per task
@@ -133,16 +150,16 @@ export function computeStats(tasks, dicts, today, { includeArchived = false, wee
   const rowTotals = {};
   const totals = {};
   for (const s of streams) {
-    matrix[s] = {};
-    for (const st of statuses) matrix[s][st] = 0;
-    rowTotals[s] = 0;
+    const row = setKey(matrix, s, {});
+    for (const st of statuses) setKey(row, st, 0);
+    setKey(rowTotals, s, 0);
   }
-  for (const st of statuses) totals[st] = 0;
+  for (const st of statuses) setKey(totals, st, 0);
   for (const t of live) {
     const s = keyOf(t.stream), st = keyOf(t.status);
-    matrix[s][st] += 1;
-    rowTotals[s] += 1;
-    totals[st] += 1;
+    incKey(matrix[s], st);
+    incKey(rowTotals, s);
+    incKey(totals, st);
   }
 
   // ── workload
@@ -163,8 +180,7 @@ export function computeStats(tasks, dicts, today, { includeArchived = false, wee
     if (f.noStatus) row.noStatus += 1;
     if (f.overdue) row.overdue += 1;
     if (f.dueWeek) row.dueWeek += 1;
-    const st = keyOf(t.status);
-    row.byStatus[st] = (row.byStatus[st] || 0) + 1;
+    incKey(row.byStatus, keyOf(t.status));
   }
   let maxActive = 0;
   for (const row of wl.values()) {
@@ -194,9 +210,11 @@ export function computeStats(tasks, dicts, today, { includeArchived = false, wee
   const kpi = { inProgress: 0, blocked: 0, review: 0, overdue: 0, dueWeek: 0, dueSoon: 0, closedThisWeek: 0, createdThisWeek: 0 };
   const overdueList = [];
   const dueWeekList = [];
+  const roles = new Map(); // status value → role (statusRole runs regexes)
   for (const t of live) {
     const f = flags.get(t);
-    const role = statusRole(t.status, dicts);
+    let role = roles.get(t.status);
+    if (role === undefined) { role = statusRole(t.status, dicts); roles.set(t.status, role); }
     if (role === 'progress') kpi.inProgress++;
     else if (role === 'blocked') kpi.blocked++;
     else if (role === 'review') kpi.review++;
@@ -208,25 +226,28 @@ export function computeStats(tasks, dicts, today, { includeArchived = false, wee
   // ── weekly flow (history: archived included)
   const nWeeks = Math.max(1, Math.min(104, weeks | 0 || 12));
   const weekly = [];
-  const idx = new Map();
-  for (let i = nWeeks - 1; i >= 0; i--) {
-    const w = addDays(weekStart, -7 * i);
-    idx.set(w, weekly.length);
-    weekly.push({ week: w, created: 0, closed: 0 });
-  }
+  for (let i = nWeeks - 1; i >= 0; i--) weekly.push({ week: addDays(weekStart, -7 * i), created: 0, closed: 0 });
+  // day-number arithmetic (no per-task string/Date work beyond parsing the timestamp)
+  const todayN = dayNumber(t0);
+  const weekStartN = dayNumber(weekStart);
+  const firstWeekN = weekStartN - 7 * (nWeeks - 1);
+  const weekIndex = (n) => {
+    const i = Math.floor((n - firstWeekN) / 7);
+    return i >= 0 && i < nWeeks ? i : -1;
+  };
   for (const t of all) {
-    const cd = isoDateOfTimestamp(t.created_at);
-    if (cd && cd <= t0) {
-      const i = idx.get(startOfWeek(cd));
-      if (i !== undefined) weekly[i].created++;
-      if (cd >= weekStart) kpi.createdThisWeek++;
+    const cn = dayNumberOfTimestamp(t.created_at);
+    if (cn !== null && cn <= todayN) {
+      const i = weekIndex(cn);
+      if (i >= 0) weekly[i].created++;
+      if (cn >= weekStartN) kpi.createdThisWeek++;
     }
-    if (t.closed_at && isFinalStatus(t.status, dicts)) {
-      const xd = isoDateOfTimestamp(t.closed_at);
-      if (xd && xd <= t0) {
-        const i = idx.get(startOfWeek(xd));
-        if (i !== undefined) weekly[i].closed++;
-        if (xd >= weekStart) kpi.closedThisWeek++;
+    if (t.closed_at && flags.get(t).final) {
+      const xn = dayNumberOfTimestamp(t.closed_at);
+      if (xn !== null && xn <= todayN) {
+        const i = weekIndex(xn);
+        if (i >= 0) weekly[i].closed++;
+        if (xn >= weekStartN) kpi.closedThisWeek++;
       }
     }
   }

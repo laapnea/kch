@@ -19,9 +19,13 @@
  *   KIND_LABELS       {status:'Статусы', …}  (dictionary admin titles)
  *   NONE              '__none__'  — filter/group token that matches null
  *   ARCHIVED_MODES    ['hide','show','only'];  QUALITY_KEYS; QUALITY_LABELS
- *   MONTHS_RU, MONTHS_GEN_RU, MONTHS_SHORT_RU, WEEKDAYS_SHORT_RU (Monday first)
- * Dates
+ *   MONTHS_RU, MONTHS_GEN_RU, MONTHS_SHORT_RU (genitive: «мая», for dates),
+ *   MONTHS_SHORT_NOM_RU (nominative: «май», for headers), WEEKDAYS_SHORT_RU (Monday first)
+ * Dates  (valid years 0001–9999; invalid input → null, never throws)
  *   isISODate(s), parseDate(iso)→Date|null (local midnight), toISODate(Date)→'YYYY-MM-DD' (local),
+ *   dayNumber(iso|Date)→epoch-day number|null, isoFromDayNumber(n)→iso|null,
+ *   dayNumberOfTimestamp(ts)→local epoch-day|null  (fast, allocation-free — use in loops),
+ *   resolveToday(today?)→valid iso (falls back to the local today),
  *   todayISO(), addDays(iso,n), diffDays(a,b) (= b − a, calendar days), startOfWeek(iso) (Monday),
  *   endOfWeek(iso) (Sunday), startOfMonth(iso), endOfMonth(iso), weekdayIndex(iso) (0=Mon…6=Sun),
  *   isWeekend(iso), compareISO(a,b), minISO(...), maxISO(...),
@@ -136,57 +140,132 @@ export const MONTHS_RU = Object.freeze(['Январь', 'Февраль', 'Ма�
   'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь']);
 export const MONTHS_GEN_RU = Object.freeze(['января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
   'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря']);
+/** Short month names for dates («3 мая 2026» — genitive). */
 export const MONTHS_SHORT_RU = Object.freeze(['янв', 'фев', 'мар', 'апр', 'мая', 'июн',
+  'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']);
+/** Short month names for headers / axis labels (nominative: «май»). */
+export const MONTHS_SHORT_NOM_RU = Object.freeze(['янв', 'фев', 'мар', 'апр', 'май', 'июн',
   'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']);
 export const WEEKDAYS_SHORT_RU = Object.freeze(['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс']);
 
 const DEFAULT_FINALS = new Set(['Done', 'Cancelled']);
-const DAY_MS = 86400000;
 
 // ─── dates ───────────────────────────────────────────────────────────────────
+// Hot paths (flags, stats, gantt over thousands of tasks) parse dates WITHOUT regexes or Date
+// objects: 'YYYY-MM-DD' is read with charCodeAt and turned into an epoch-day number with the
+// civil-calendar formulas (H. Hinnant, "chrono-compatible low-level date algorithms").
+// Valid years: 0001–9999 (like Python's date, which the server uses).
 
-const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})/;
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function isLeap(y) { return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; }
+function daysInMonth(y, m) { return m === 2 && isLeap(y) ? 29 : MONTH_DAYS[m - 1]; }
+
+/** Days since 1970-01-01 of a proleptic Gregorian date. */
+function daysFromCivil(y, m, d) {
+  const yy = m <= 2 ? y - 1 : y;
+  const era = Math.floor(yy / 400);
+  const yoe = yy - era * 400;
+  const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+
+/** Inverse of daysFromCivil → [y, m, d]. */
+function civilFromDays(n) {
+  const z = n + 719468;
+  const era = Math.floor(z / 146097);
+  const doe = z - era * 146097;
+  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const m = mp < 10 ? mp + 3 : mp - 9;
+  return [yoe + era * 400 + (m <= 2 ? 1 : 0), m, d];
+}
+
+function digit(s, i) {
+  const c = s.charCodeAt(i) - 48;
+  return c >= 0 && c <= 9 ? c : -100000;
+}
+
+/**
+ * Leading 'YYYY-MM-DD' of a string (surrounding whitespace ignored; anything after the 10th
+ * char, e.g. a time, is ignored) → epoch-day number, or null when not a valid calendar date.
+ */
+function dayNumOfString(str) {
+  let s = str;
+  const c0 = s.charCodeAt(0);
+  if (c0 < 48 || c0 > 57) s = s.trim();
+  if (s.length < 10 || s.charCodeAt(4) !== 45 || s.charCodeAt(7) !== 45) return null;
+  const y = digit(s, 0) * 1000 + digit(s, 1) * 100 + digit(s, 2) * 10 + digit(s, 3);
+  const m = digit(s, 5) * 10 + digit(s, 6);
+  const d = digit(s, 8) * 10 + digit(s, 9);
+  if (y < 1 || m < 1 || m > 12 || d < 1 || d > daysInMonth(y, m)) return null;
+  return daysFromCivil(y, m, d);
+}
+
+/**
+ * Epoch-day number (days since 1970-01-01) of an ISO date string (see above) or of a Date
+ * (its LOCAL calendar date); null for anything else. Differences of day numbers are calendar
+ * days, immune to DST.
+ */
+export function dayNumber(x) {
+  if (typeof x === 'string') return dayNumOfString(x);
+  if (x instanceof Date) {
+    if (isNaN(x.getTime())) return null;
+    return daysFromCivil(x.getFullYear(), x.getMonth() + 1, x.getDate());
+  }
+  return null;
+}
+
+/** Epoch-day number → 'YYYY-MM-DD' (null outside years 0001–9999 or for non-integers). */
+export function isoFromDayNumber(n) {
+  if (!Number.isInteger(n)) return null;
+  const [y, m, d] = civilFromDays(n);
+  if (y < 1 || y > 9999) return null;
+  return pad4(y) + '-' + pad2(m) + '-' + pad2(d);
+}
+
+/** Local calendar day number of a timestamp ('…Z' string, ms number or Date), or null. */
+export function dayNumberOfTimestamp(ts) {
+  if (ts == null || ts === '') return null;
+  const d = ts instanceof Date ? ts : new Date(ts);
+  if (isNaN(d.getTime())) return null;
+  return daysFromCivil(d.getFullYear(), d.getMonth() + 1, d.getDate());
+}
 
 /** Parse 'YYYY-MM-DD…' → [y, m, d] or null (validates the calendar date). */
 function ymd(iso) {
   if (typeof iso !== 'string') return null;
-  const m = ISO_RE.exec(iso.trim());
-  if (!m) return null;
-  const y = +m[1], mo = +m[2], d = +m[3];
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
-  const t = new Date(Date.UTC(y, mo - 1, d));
-  if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) return null;
-  return [y, mo, d];
+  const n = dayNumOfString(iso);
+  return n === null ? null : civilFromDays(n);
 }
 
-/** UTC epoch-day number of an ISO date, or null. */
-function dayNum(iso) {
-  const p = ymd(iso);
-  if (!p) return null;
-  // Date.UTC handles years 0..99 oddly; guard by setUTCFullYear.
-  const t = new Date(Date.UTC(2000, p[1] - 1, p[2]));
-  t.setUTCFullYear(p[0]);
-  return Math.round(t.getTime() / DAY_MS);
-}
-
-function fromDayNum(n) {
-  const t = new Date(n * DAY_MS);
-  return pad4(t.getUTCFullYear()) + '-' + pad2(t.getUTCMonth() + 1) + '-' + pad2(t.getUTCDate());
-}
+const dayNum = dayNumber;
+const fromDayNum = isoFromDayNumber;
 
 function pad2(n) { return (n < 10 ? '0' : '') + n; }
-function pad4(n) { return String(n).padStart(4, '0'); }
+function pad4(n) { return n >= 1000 ? String(n) : String(n).padStart(4, '0'); }
 
 /** Normalize a Date or ISO string to 'YYYY-MM-DD' (or null). */
 function asISO(x) {
-  if (x instanceof Date) return isNaN(x.getTime()) ? null : toISODate(x);
-  const p = ymd(x);
-  return p ? pad4(p[0]) + '-' + pad2(p[1]) + '-' + pad2(p[2]) : null;
+  if (typeof x === 'string' && x.length === 10) {
+    return dayNumOfString(x) === null ? null : x;
+  }
+  const n = dayNumber(x);
+  return n === null ? null : isoFromDayNumber(n);
+}
+
+/** `today` argument of the helpers below: a valid ISO date/Date, else the local today. */
+export function resolveToday(today) {
+  const t = today == null ? null : asISO(today);
+  return t || todayISO();
 }
 
 /** True for a valid calendar date string 'YYYY-MM-DD' (exactly 10 chars). */
 export function isISODate(s) {
-  return typeof s === 'string' && s.length === 10 && ymd(s) !== null;
+  return typeof s === 'string' && s.length === 10 && dayNumOfString(s) !== null;
 }
 
 /** 'YYYY-MM-DD' → Date at LOCAL midnight (or the first valid local time that day), or null. */
@@ -209,26 +288,32 @@ export function todayISO() {
   return toISODate(new Date());
 }
 
-/** iso + n calendar days (DST-safe). Invalid input → null. */
+/** iso + n calendar days (DST-safe). Invalid input or a result outside years 0001–9999 → null. */
 export function addDays(iso, n) {
-  const d = dayNum(asISO(iso));
+  const d = dayNum(iso);
   if (d === null) return null;
-  return fromDayNum(d + Math.trunc(Number(n) || 0));
+  const k = Math.trunc(Number(n) || 0);
+  return fromDayNum(d + k);
 }
 
 /** Calendar days from a to b (b − a). Either invalid → null. */
 export function diffDays(a, b) {
-  const x = dayNum(asISO(a)), y = dayNum(asISO(b));
-  if (x === null || y === null) return null;
-  return y - x;
+  const x = dayNum(a);
+  if (x === null) return null;
+  const y = dayNum(b);
+  return y === null ? null : y - x;
+}
+
+/** 0 = Monday … 6 = Sunday of an epoch-day number. */
+function weekdayOfDayNum(d) {
+  // 1970-01-01 (day 0) was a Thursday → index 3.
+  return (((d + 3) % 7) + 7) % 7;
 }
 
 /** 0 = Monday … 6 = Sunday. */
 export function weekdayIndex(iso) {
-  const d = dayNum(asISO(iso));
-  if (d === null) return null;
-  // 1970-01-01 (day 0) was a Thursday → index 3.
-  return (((d + 3) % 7) + 7) % 7;
+  const d = dayNum(iso);
+  return d === null ? null : weekdayOfDayNum(d);
 }
 
 export function isWeekend(iso) {
@@ -238,14 +323,14 @@ export function isWeekend(iso) {
 
 /** Monday of the week containing iso. */
 export function startOfWeek(iso) {
-  const w = weekdayIndex(iso);
-  return w === null ? null : addDays(iso, -w);
+  const d = dayNum(iso);
+  return d === null ? null : fromDayNum(d - weekdayOfDayNum(d));
 }
 
 /** Sunday of the week containing iso. */
 export function endOfWeek(iso) {
-  const w = weekdayIndex(iso);
-  return w === null ? null : addDays(iso, 6 - w);
+  const d = dayNum(iso);
+  return d === null ? null : fromDayNum(d + 6 - weekdayOfDayNum(d));
 }
 
 export function startOfMonth(iso) {
@@ -256,12 +341,8 @@ export function startOfMonth(iso) {
 export function endOfMonth(iso) {
   const p = ymd(asISO(iso));
   if (!p) return null;
-  const last = new Date(Date.UTC(2000, p[1], 0)).getUTCDate(); // day 0 of next month
-  const leapFix = p[1] === 2 ? (isLeap(p[0]) ? 29 : 28) : last;
-  return pad4(p[0]) + '-' + pad2(p[1]) + '-' + pad2(leapFix);
+  return pad4(p[0]) + '-' + pad2(p[1]) + '-' + pad2(daysInMonth(p[0], p[1]));
 }
-
-function isLeap(y) { return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; }
 
 /** String compare of ISO dates; nulls sort last. */
 export function compareISO(a, b) {
@@ -399,15 +480,31 @@ export function dictItems(dicts, kind, { activeOnly = false, include = null } = 
   return s.filter((it) => it.active !== false || (include != null && it.value === include));
 }
 
+const itemMapCache = new WeakMap(); // items array → Map(value → item)
+
 export function dictItem(dicts, kind, value) {
   if (value == null) return null;
-  for (const it of rawItems(dicts, kind)) if (it.value === value) return it;
-  return null;
+  const arr = rawItems(dicts, kind);
+  let m = itemMapCache.get(arr);
+  if (!m) {
+    m = new Map();
+    for (const it of arr) if (it && !m.has(it.value)) m.set(it.value, it);
+    itemMapCache.set(arr, m);
+  }
+  return m.get(value) || null;
 }
+
+const itemColorCache = new WeakMap(); // item → normalized color (or null)
 
 export function dictColor(dicts, kind, value) {
   const it = dictItem(dicts, kind, value);
-  return it ? normalizeHex(it.color) : null;
+  if (!it) return null;
+  let c = itemColorCache.get(it);
+  if (c === undefined) {
+    c = normalizeHex(it.color);
+    itemColorCache.set(it, c);
+  }
+  return c;
 }
 
 /** Sort position: known value → 0-based index; unknown → items.length; null → Infinity. */
@@ -590,24 +687,25 @@ export function valuesEqual(field, a, b) {
  * - noDates: no start date («Без сроков» in «Дашборд» counts empty «Начало»)
  */
 export function taskFlags(task, dicts, today) {
-  const t = today == null ? todayISO() : today;
-  const final = isFinalStatus(task.status, dicts);
-  const archived = !!task.archived;
-  const dl = asISO(task.deadline);
-  const st = asISO(task.start_date);
-  const en = asISO(task.end_date);
-  const d = dl ? diffDays(t, dl) : null;
+  const tk = task && typeof task === 'object' ? task : {};
+  const tn = dayNum(today == null ? todayISO() : today);
+  const final = isFinalStatus(tk.status, dicts);
+  const archived = !!tk.archived;
+  const dl = dayNum(tk.deadline);
+  const st = dayNum(tk.start_date);
+  const en = dayNum(tk.end_date);
+  const d = dl !== null && tn !== null ? dl - tn : null;
   const open = !final && !archived;
   return {
     overdue: open && d !== null && d < 0,
     dueSoon: open && d !== null && d >= 0 && d <= 3,
     dueWeek: open && d !== null && d >= 0 && d <= 7,
-    endBeforeStart: !!(st && en && en < st),
-    deadlineBeforeEnd: !!(dl && en && dl < en),
-    noStatus: task.status == null || task.status === '',
-    noStream: task.stream == null || task.stream === '',
-    noOwner: task.owner == null || task.owner === '',
-    noDates: !st,
+    endBeforeStart: st !== null && en !== null && en < st,
+    deadlineBeforeEnd: dl !== null && en !== null && dl < en,
+    noStatus: tk.status == null || tk.status === '',
+    noStream: tk.stream == null || tk.stream === '',
+    noOwner: tk.owner == null || tk.owner === '',
+    noDates: st === null,
     final,
     archived,
   };
@@ -713,9 +811,10 @@ function textCmp(a, b) {
   return collator ? collator.compare(a, b) : (a < b ? -1 : a > b ? 1 : 0);
 }
 
-/** Numeric part of an id: 'T-07' → 7; no digits → Infinity. */
+/** Numeric part of an id: 'T-07' → 7; no digits or a temp id ('tmp-…', pending create) → Infinity. */
 export function taskNum(id) {
-  const m = /(\d+)/.exec(id || '');
+  if (typeof id === 'string' && id.startsWith('tmp-')) return Infinity;
+  const m = /(\d+)/.exec(id == null ? '' : String(id));
   return m ? parseInt(m[1], 10) : Infinity;
 }
 
@@ -729,7 +828,7 @@ function sortValue(task, key, dicts) {
   const kind = DICT_FIELD[key];
   if (kind) return dictOrder(dicts, kind, task[key]);
   switch (key) {
-    case 'id': return task.num != null ? task.num : taskNum(task.id);
+    case 'id': return Number.isFinite(task.num) ? task.num : taskNum(task.id); // temp ids → Infinity (last)
     case 'when': return task.deadline || null;
     case 'archived': return task.archived ? 1 : 0;
     case 'rank': case 'num': case 'version': {
@@ -747,7 +846,8 @@ function sortValue(task, key, dicts) {
  * Sort tasks (new array, stable). Dict fields sort by dictionary order (unknown values
  * after known ones, alphabetically); nulls are LAST in both directions; ties → rank → id.
  */
-export function sortTasks(tasks, { key = 'rank', dir = 'asc' } = {}, dicts) {
+export function sortTasks(tasks, opts, dicts) {
+  const { key = 'rank', dir = 'asc' } = opts && typeof opts === 'object' ? opts : {};
   const k = key || 'rank';
   const sign = dir === 'desc' ? -1 : 1;
   const kind = DICT_FIELD[k];
@@ -858,6 +958,7 @@ export function paramsToFilters(params) {
 /** Task ids referenced in «Зависит от» text (T-\d+ tokens), unique, in order. */
 export function parseDeps(text) {
   if (!text) return [];
+  if (typeof text === 'string' && text.indexOf('T-') < 0) return [];
   const seen = new Set();
   for (const m of String(text).matchAll(/\bT-\d+\b/g)) seen.add(m[0]);
   return [...seen];

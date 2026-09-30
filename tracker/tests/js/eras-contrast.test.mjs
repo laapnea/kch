@@ -141,3 +141,24 @@ for (const [name, vars] of themes) {
     assert.equal(scheme, dark ? 'dark' : 'light', `${name}: color-scheme`);
   });
 }
+
+// ─── regression: SPEC §10 subtree override must be readable without extra classes ───
+test('base.css: any [data-era] subtree gets the era text/background/font (SPEC <section data-era>); era-colored components override it later', () => {
+  const BASE = readFileSync(fileURLToPath(new URL('../../kch_tracker/static/css/base.css', import.meta.url)), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...BASE.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+    sel: m[1].trim().split(',').map((x) => x.trim()), body: m[2], at: m.index,
+  }));
+  const scope = rules.find((r) => r.sel.includes('[data-era]'));
+  assert.ok(scope, 'a rule for the bare [data-era] selector');
+  assert.match(scope.body, /(^|;)\s*color:\s*var\(--text\)/);
+  assert.match(scope.body, /background(-color)?:\s*var\(--bg\)/);
+  assert.match(scope.body, /font-family:\s*var\(--font-body\)/);
+  for (const cls of ['.avatar', '.era-card', '.era-badge', '.person-tile']) {
+    const own = rules.find((r) => r.sel.includes(cls));
+    assert.ok(own, cls);
+    assert.ok(own.at > scope.at, `${cls} must come after [data-era] to keep its own colors`);
+    assert.match(own.body, /background:/, cls);
+    assert.match(own.body, /(^|;)\s*color:/, cls);
+  }
+});

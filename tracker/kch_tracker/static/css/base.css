@@ -6,8 +6,9 @@
  * ═══ CLASS CATALOGUE (for component / view authors) ════════════════════════════
  * THEMING
  *   <html data-era="red">            whole app in an era; <html data-theme="dark"> forces dark default (no era)
- *   .era-scope[data-era="lover"]     subtree in another era WITH its background/text/font (person page)
- *   [data-era="x"] on any element    only re-scopes variables (e.g. .avatar / .era-card / .era-badge colors)
+ *   <section data-era="lover">       (SPEC §10) subtree in another era: variables AND its background/text/font
+ *                                    (person page). .era-scope is an alias kept for old markup.
+ *   .avatar / .era-card / .era-badge / .person-tile [data-era]  paint their own colors from that era
  * TYPOGRAPHY
  *   .t-display .t-headline .t-title-l .t-title .t-body .t-small .t-label .t-caption  (+ .display = era display style)
  *   .muted .text-danger .text-warning .text-success .text-info .text-primary .mono .tabular .nowrap
@@ -99,7 +100,12 @@ body {
   -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
 }
-.era-scope { background: var(--bg); color: var(--text); font-family: var(--font-body); }
+/* Any element with data-era re-scopes the era variables (eras.css) AND paints itself in that era,
+   so <section data-era="lover"> inside a page of another era (even a dark one) stays readable:
+   text inherits the era's --text, transparent areas show its --bg. Components that use data-era
+   only for their own colors (.avatar, .era-card, .era-badge, .person-tile …) set background/color
+   later in this file and win (same specificity, later rule). */
+[data-era], .era-scope { background-color: var(--bg); color: var(--text); font-family: var(--font-body); }
 img, svg { max-width: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { -webkit-appearance: none; appearance: none; }

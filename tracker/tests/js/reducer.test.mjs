@@ -149,7 +149,8 @@ test('dict.changed / dict.renamed / dict.deleted', () => {
   ] }) });
   assert.deepEqual(s.dicts.stream.map((x) => [x.value, x.color, x.active]), [['Бета', '#A4C2F4', true], ['Альфа', '#000000', false]]);
   // rename cascades task snapshots and overlay values
-  s = reduce(s, { type: A.OPTIMISTIC_UPDATE, id: 'T-2', patch: { stream: 'Альфа' }, cmdId: 'c1' });
+  // (cmd form: overlays exactly the command's fields — here an in-flight change to 'Альфа')
+  s = reduce(s, { type: A.OPTIMISTIC_UPDATE, id: 'T-2', cmdId: 'c1', cmd: { cmd_id: 'c1', type: 'task.update', task_id: 'T-2', changes: { stream: { from: 'Бета', to: 'Альфа' } } } });
   const renamed = { kind: 'stream', value: 'Альфа-2', color: '#000000', sort_order: 1, active: false, final: false, extra: {} };
   s = reduce(s, { type: A.TX, event: ev(12, 'dict.renamed', {
     kind: 'stream', old: 'Альфа', new: 'Альфа-2', item: renamed,
@@ -403,4 +404,224 @@ test('newCmdId produces unique ids', () => {
   const ids = new Set(Array.from({ length: 200 }, () => newCmdId()));
   assert.equal(ids.size, 200);
   for (const id of ids) assert.ok(id.length <= 64);
+});
+
+// ─── regressions (adversarial review) ────────────────────────────────────────
+
+function deepFreeze(o, seen = new Set()) {
+  if (o && typeof o === 'object' && !seen.has(o)) {
+    seen.add(o);
+    Object.freeze(o);
+    for (const k of Object.keys(o)) deepFreeze(o[k], seen);
+  }
+  return o;
+}
+
+const upd = (seq, t, o = {}) => ev(seq, 'task.updated', { changes: {}, task: t }, { entity_id: t.id, ...o });
+
+test('stale BOOTSTRAP (snapshot older than applied events) re-applies them: seq and values never go back', () => {
+  let s = reduce(initialState(), { type: A.BOOTSTRAP, data: { me: { name: 'Аня' }, dicts: DICTS, tasks: [task('T-1')], seq: 100 } });
+  s = reduce(s, { type: A.TX, event: ev(101, 'import.done', { summary: {} }) });
+  assert.equal(s.needsResync, true);
+  // the shell starts GET bootstrap (server snapshot at 101) … meanwhile SSE delivers 102
+  s = reduce(s, { type: A.TX, event: upd(102, task('T-1', { status: 'Done', version: 2 })) });
+  s = reduce(s, { type: A.TX, event: upd(103, task('T-9', { version: 1 }), { type: 'task.created' }) });
+  s = reduce(s, { type: A.BOOTSTRAP, data: { me: { name: 'Аня' }, dicts: DICTS, tasks: [task('T-1'), task('T-2')], seq: 101 } });
+  assert.equal(s.seq, 103);
+  assert.equal(visibleTask(s, 'T-1').status, 'Done');
+  assert.ok(s.tasks['T-9'], 'task created after the snapshot point is kept');
+  assert.ok(s.tasks['T-2']);
+  assert.equal(s.needsResync, false);
+  // the SSE stream continues after 103 as usual
+  s = reduce(s, { type: A.TX, event: upd(104, task('T-2', { title: 'новое', version: 2 })) });
+  assert.equal(s.tasks['T-2'].title, 'новое');
+  // a snapshot older than an import.done we saw → the replayed import.done asks for another resync
+  let r = reduce(initialState(), { type: A.BOOTSTRAP, data: { dicts: DICTS, tasks: [task('T-1')], seq: 10 } });
+  r = reduce(r, { type: A.TX, event: ev(11, 'import.done', { summary: {} }) });
+  r = reduce(r, { type: A.BOOTSTRAP, data: { dicts: DICTS, tasks: [task('T-1')], seq: 10 } });
+  assert.equal(r.needsResync, true);
+  assert.equal(r.seq, 11);
+});
+
+test('stale BOOTSTRAP that the event log cannot repair asks for a fresh one; a second one is accepted', () => {
+  let s = boot(); // seq 10
+  // more events than the log keeps
+  const evs = [];
+  for (let i = 1; i <= 1100; i++) evs.push(upd(10 + i, task('T-1', { title: 'v' + i, version: 1 + i })));
+  s = reduce(s, { type: A.TX_BATCH, events: evs });
+  assert.equal(s.seq, 1110);
+  assert.equal(s.txLog.events.length, 1000);
+  s = reduce(s, { type: A.BOOTSTRAP, data: { dicts: DICTS, tasks: [task('T-1', { version: 50 })], seq: 50 } });
+  assert.equal(s.needsResync, true, 'unrepairable → re-bootstrap');
+  assert.equal(s.seq, 1110, 'seq kept, so already-seen events are not re-applied as new');
+  // the next snapshot is fresh → normal
+  const fresh = reduce(s, { type: A.BOOTSTRAP, data: { dicts: DICTS, tasks: [task('T-1', { title: 'v1100', version: 1101 })], seq: 1110 } });
+  assert.equal(fresh.needsResync, false);
+  assert.equal(fresh.seq, 1110);
+  // …but if the server really went back (restored backup) the second old snapshot is accepted (no loop)
+  const again = reduce(s, { type: A.BOOTSTRAP, data: { dicts: DICTS, tasks: [task('T-1', { version: 3 })], seq: 40 } });
+  assert.equal(again.needsResync, false);
+  assert.equal(again.seq, 40);
+});
+
+test('PENDING_SET (outbox restored after reload) rebuilds overlays and temp tasks; re-edits chain on them', () => {
+  const cmds = [
+    { cmd_id: 'c1', type: 'task.update', task_id: 'T-1', changes: { status: { from: 'Backlog', to: 'In Progress' } } },
+    { cmd_id: 'k1', type: 'task.create', data: { title: 'офлайн задача', owner: 'Боря' } },
+    { cmd_id: 'c3', type: 'task.update', task_id: 'T-1', changes: { title: { from: 'Задача T-1', to: 'Новое имя' } } },
+    { cmd_id: 'd1', type: 'dict.upsert', kind: 'stream', value: 'X', patch: {} },
+  ];
+  let s = reduce(initialState(), { type: A.PENDING_SET, cmds, now: '2026-09-30T08:00:00.000Z' });
+  s = reduce(s, {
+    type: A.BOOTSTRAP,
+    data: { me: { name: 'Аня' }, dicts: DICTS, tasks: [task('T-1'), task('T-2')], seq: 10 },
+  });
+  assert.equal(s.pending.length, 4);
+  assert.equal(visibleTask(s, 'T-1').status, 'In Progress');
+  assert.equal(visibleTask(s, 'T-1').title, 'Новое имя');
+  assert.ok(visibleTasks(s).some((t) => t.title === 'офлайн задача' && t._pending));
+  // a new edit chains on the queued one → no conflict with our own command
+  const c2 = buildUpdateCommand(s, 'T-1', { status: 'Done' }, { cmdId: 'c2' });
+  assert.deepEqual(c2.changes, { status: { from: 'In Progress', to: 'Done' } });
+  // restored commands resolve normally
+  s = reduce(s, { type: A.CMD_RESULT, cmdId: 'c1', response: { ok: true, result: 'applied', task: task('T-1', { status: 'In Progress', version: 2 }) } });
+  assert.equal(s.overlay['T-1'].status, undefined);
+  assert.equal(s.overlay['T-1'].title.cmdId, 'c3');
+  s = reduce(s, { type: A.CMD_RESULT, cmdId: 'k1', response: { ok: true, result: 'duplicate', task: task('T-7', { title: 'офлайн задача', owner: 'Боря' }) } });
+  assert.equal(visibleTasks(s).filter((t) => t.title === 'офлайн задача').length, 1);
+  assert.equal(s.idMap['tmp-k1'], 'T-7');
+});
+
+test('OPTIMISTIC_UPDATE overlays only fields that really change (no-op fields do not hide remote edits)', () => {
+  let s = boot();
+  const patch = { status: 'In Progress', owner: 'Аня' }; // owner unchanged
+  const c1 = buildUpdateCommand(s, 'T-1', patch, { cmdId: 'c1' });
+  assert.deepEqual(Object.keys(c1.changes), ['status']);
+  s = reduce(s, { type: A.OPTIMISTIC_UPDATE, id: 'T-1', patch, cmdId: 'c1' });
+  assert.deepEqual(Object.keys(s.overlay['T-1']), ['status']);
+  s = reduce(s, { type: A.CMD_QUEUED, cmd: c1 });
+  s = reduce(s, { type: A.TX, event: upd(11, task('T-1', { status: 'In Progress', version: 2 }), { cmd_id: 'c1', payload: { changes: { status: ['Backlog', 'In Progress'] }, task: task('T-1', { status: 'In Progress', version: 2 }) } }) });
+  s = reduce(s, { type: A.TX, event: upd(12, task('T-1', { status: 'In Progress', owner: 'Боря', version: 3 })) });
+  assert.equal(visibleTask(s, 'T-1').owner, 'Боря');
+  // with the command given, exactly its fields are overlaid
+  let x = boot();
+  x = reduce(x, { type: A.OPTIMISTIC_UPDATE, id: 'T-1', patch, cmdId: 'c1', cmd: c1 });
+  assert.deepEqual(Object.keys(x.overlay['T-1']), ['status']);
+  // a full-form save where nothing changed → no overlay at all
+  const same = reduce(boot(), { type: A.OPTIMISTIC_UPDATE, id: 'T-2', patch: { ...task('T-2', { status: 'In Progress' }) }, cmdId: 'c9' });
+  assert.equal(same.overlay['T-2'], undefined);
+});
+
+test('edits of a task that is still being created become a queued update of the real task', () => {
+  // response first
+  let s = boot();
+  s = reduce(s, { type: A.OPTIMISTIC_CREATE, cmdId: 'k', task: tempTaskFrom({ title: 'new' }, { cmdId: 'k', rank: 50 }) });
+  s = reduce(s, { type: A.CMD_QUEUED, cmd: buildCreateCommand({ title: 'new' }, { cmdId: 'k' }) });
+  assert.equal(buildUpdateCommand(s, 'tmp-k', { title: 'x' }), null);
+  s = reduce(s, { type: A.OPTIMISTIC_UPDATE, id: 'tmp-k', patch: { title: 'renamed while pending', status: 'Backlog' }, cmdId: 'e1' });
+  assert.equal(visibleTask(s, 'tmp-k').title, 'renamed while pending');
+  assert.deepEqual(Object.keys(s.overlay['tmp-k']), ['title']); // status equals the temp value
+  s = reduce(s, { type: A.CMD_RESULT, cmdId: 'k', cmd: { cmd_id: 'k', type: 'task.create' }, response: { ok: true, result: 'applied', task: task('T-5', { title: 'new' }) } });
+  assert.equal(visibleTask(s, 'T-5').title, 'renamed while pending');
+  assert.equal(visibleTask(s, 'tmp-k').title, 'renamed while pending');
+  assert.equal(s.overlay['tmp-k'], undefined);
+  assert.deepEqual(s.pending, [{ cmd_id: 'k:e', type: 'task.update', task_id: 'T-5', changes: { title: { from: 'new', to: 'renamed while pending' } } }]);
+  s = reduce(s, { type: A.CMD_RESULT, cmdId: 'k:e', response: { ok: true, result: 'applied', task: task('T-5', { title: 'renamed while pending', version: 2 }) } });
+  assert.equal(s.overlay['T-5'], undefined);
+  assert.equal(s.pending.length, 0);
+  // SSE event first, then the response: queued once, after the create
+  let t = boot();
+  t = reduce(t, { type: A.OPTIMISTIC_CREATE, cmdId: 'q', task: tempTaskFrom({ title: 'n' }, { cmdId: 'q' }) });
+  t = reduce(t, { type: A.CMD_QUEUED, cmd: buildCreateCommand({ title: 'n' }, { cmdId: 'q' }) });
+  t = reduce(t, { type: A.OPTIMISTIC_UPDATE, id: 'tmp-q', patch: { comment: 'заметка' }, cmdId: 'e2' });
+  t = reduce(t, { type: A.TX, event: ev(11, 'task.created', { task: task('T-6', { title: 'n' }) }, { cmd_id: 'q' }) });
+  assert.deepEqual(t.pending.map((c) => c.cmd_id), ['q', 'q:e']);
+  t = reduce(t, { type: A.CMD_RESULT, cmdId: 'q', response: { ok: true, result: 'applied', task: task('T-6', { title: 'n' }) } });
+  assert.deepEqual(t.pending.map((c) => c.cmd_id), ['q:e']);
+  assert.equal(visibleTask(t, 'T-6').comment, 'заметка');
+  // a failed create drops the edits too
+  let f = boot();
+  f = reduce(f, { type: A.OPTIMISTIC_CREATE, cmdId: 'z', task: tempTaskFrom({ title: 'z' }, { cmdId: 'z' }) });
+  f = reduce(f, { type: A.OPTIMISTIC_UPDATE, id: 'tmp-z', patch: { title: 'zz' }, cmdId: 'e3' });
+  f = reduce(f, { type: A.CMD_FAILED, cmdId: 'z' });
+  assert.deepEqual(f.overlay, {});
+});
+
+test('BOOTSTRAP drops temp tasks whose create command is no longer in the outbox', () => {
+  let s = boot();
+  s = reduce(s, { type: A.OPTIMISTIC_CREATE, cmdId: 'a', task: tempTaskFrom({ title: 'a' }, { cmdId: 'a' }) });
+  s = reduce(s, { type: A.CMD_QUEUED, cmd: buildCreateCommand({ title: 'a' }, { cmdId: 'a' }) });
+  s = reduce(s, { type: A.OPTIMISTIC_CREATE, cmdId: 'b', task: tempTaskFrom({ title: 'b' }, { cmdId: 'b' }) }); // never queued
+  s = reduce(s, { type: A.BOOTSTRAP, data: { dicts: DICTS, tasks: [task('T-1')], seq: 20 } });
+  assert.deepEqual(Object.keys(s.pendingCreates), ['a']);
+});
+
+test('CONFLICT_ADD without id never overwrites another open conflict', () => {
+  const c = (taskId, field) => ({ taskId, conflicts: [{ field, yours: 'a', theirs: 'b' }] });
+  let s = initialState();
+  s = reduce(s, { type: A.CONFLICT_ADD, conflict: c('T-1', 'status') });
+  s = reduce(s, { type: A.CONFLICT_ADD, conflict: c('T-2', 'title') });
+  s = reduce(s, { type: A.CONFLICT_RESOLVE, id: s.conflicts[0].id });
+  s = reduce(s, { type: A.CONFLICT_ADD, conflict: c('T-2', 'owner') });
+  assert.deepEqual(s.conflicts.map((x) => x.conflicts[0].field), ['title', 'owner']);
+  assert.equal(new Set(s.conflicts.map((x) => x.id)).size, 2);
+});
+
+test('TX_BATCH: garbage input is ignored; a frozen input state is never mutated (batch fast path)', () => {
+  const s = deepFreeze(boot());
+  assert.equal(reduce(s, { type: A.TX_BATCH, events: { 0: {} } }), s);
+  assert.equal(reduce(s, { type: A.TX_BATCH, events: 'x' }), s);
+  assert.equal(reduce(s, { type: A.TX_BATCH, events: [null, 5, { seq: 'abc' }, { seq: 3 }] }), s);
+  const before = JSON.stringify(s.tasks);
+  const out = reduce(s, {
+    type: A.TX_BATCH,
+    events: [
+      upd(11, task('T-1', { title: 'a', version: 2 })),
+      upd(12, task('T-2', { title: 'b', version: 2 })),
+      ev(13, 'task.deleted', { task: task('T-3') }, { entity_id: 'T-3' }),
+      upd(14, task('T-1', { title: 'c', version: 3 })),
+      ev(15, 'dict.renamed', { kind: 'stream', old: 'Альфа', new: 'А2', item: { ...DICTS.stream[0], value: 'А2' }, tasks: [task('T-2', { stream: 'А2', title: 'b', version: 3 })] }),
+      upd(16, task('T-4', { version: 1 }), { type: 'task.created' }),
+    ],
+  });
+  assert.equal(JSON.stringify(s.tasks), before);
+  assert.deepEqual(Object.keys(out.tasks).sort(), ['T-1', 'T-2', 'T-4']);
+  assert.equal(out.tasks['T-1'].title, 'c');
+  assert.equal(out.tasks['T-2'].stream, 'А2');
+  assert.equal(out.seq, 16);
+  assert.deepEqual(out.txLog.events.map((e) => e.seq), [11, 12, 13, 14, 15, 16]);
+});
+
+test('visibleTasks incremental patching equals a full rebuild over random action sequences', () => {
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const ids = Array.from({ length: 40 }, (_, i) => 'T-' + (i + 1));
+  let s = reduce(initialState(), { type: A.BOOTSTRAP, data: { dicts: DICTS, tasks: ids.map((id) => task(id, { rank: rnd(20) })), seq: 1 } });
+  let seq = 1;
+  const versions = Object.fromEntries(ids.map((id) => [id, 1]));
+  const expected = (st) => {
+    const all = Object.keys(st.tasks).map((id) => visibleTask(st, id))
+      .concat(Object.values(st.pendingCreates).map((t) => visibleTask(st, t.id)));
+    return all.sort((a, b) => (a.rank - b.rank) || ((Number.isFinite(a.num) ? a.num : Infinity) - (Number.isFinite(b.num) ? b.num : Infinity)) || (a.id < b.id ? -1 : 1))
+      .map((t) => `${t.id}:${t.title}:${t.rank}:${t.status}`);
+  };
+  for (let step = 0; step < 400; step++) {
+    const id = ids[rnd(ids.length)];
+    const k = rnd(10);
+    if (k < 4) {
+      versions[id] = (versions[id] || 1) + 1;
+      s = reduce(s, { type: A.TX, event: upd(++seq, task(id, { title: 't' + step, rank: k === 0 ? rnd(20) : s.tasks[id] ? s.tasks[id].rank : 1, version: versions[id] })) });
+    } else if (k < 6) {
+      s = reduce(s, { type: A.OPTIMISTIC_UPDATE, id, patch: { status: ['Backlog', 'Done', 'In Progress'][rnd(3)], title: 'o' + step }, cmdId: 'c' + step });
+    } else if (k < 7) {
+      s = reduce(s, { type: A.CMD_RESULT, cmdId: 'c' + (step - rnd(5)), response: { ok: true, result: 'noop' } });
+    } else if (k < 8) {
+      s = reduce(s, { type: A.OPTIMISTIC_CREATE, cmdId: 'n' + step, task: tempTaskFrom({ title: 'n' + step }, { cmdId: 'n' + step, rank: rnd(20) }) });
+    } else if (k < 9) {
+      s = reduce(s, { type: A.TX, event: ev(++seq, 'task.deleted', { task: task(id) }, { entity_id: id }) });
+    } else {
+      s = reduce(s, { type: A.TOAST_ADD, toast: { message: 'x' } });
+    }
+    if (rnd(3)) assert.deepEqual(visibleTasks(s).map((t) => `${t.id}:${t.title}:${t.rank}:${t.status}`), expected(s), 'step ' + step);
+  }
 });

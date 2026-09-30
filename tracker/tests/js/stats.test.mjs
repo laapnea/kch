@@ -206,3 +206,26 @@ test('robust to null/garbage input', () => {
   const s2 = computeStats([null, T({ status: 'Done' })], {}, TODAY);
   assert.equal(s2.done, 1); // default finals without dicts
 });
+
+// ─── regressions (adversarial review) ────────────────────────────────────────
+
+test('dict values like "__proto__" / "constructor" are ordinary keys in the result maps', () => {
+  const tasks = [
+    T({ stream: '__proto__', status: '__proto__', owner: 'Аня' }),
+    T({ stream: '__proto__', status: 'constructor', owner: 'Аня' }),
+    T({ stream: 'Альфа', status: 'Backlog', owner: 'Аня' }),
+  ];
+  const st = computeStats(tasks, DICTS, TODAY);
+  assert.equal(st.streamStatus.matrix.__proto__.__proto__, 1);
+  assert.equal(st.streamStatus.matrix.__proto__.constructor, 1);
+  assert.equal(st.streamStatus.rowTotals.__proto__, 2);
+  assert.equal(st.streamStatus.totals.__proto__, 1);
+  assert.ok(Object.keys(st.streamStatus.matrix).includes('__proto__'));
+  assert.equal(Object.getPrototypeOf(st.streamStatus.matrix), Object.prototype);
+  const w = st.workload.find((r) => r.person === 'Аня');
+  assert.equal(w.byStatus.__proto__, 1);
+  assert.equal(w.byStatus.constructor, 1);
+  // invalid today falls back to the real today instead of producing null weeks
+  const s2 = computeStats(tasks, DICTS, 'bogus');
+  assert.ok(s2.weekly.every((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.week)));
+});
