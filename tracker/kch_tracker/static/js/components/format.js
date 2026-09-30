@@ -14,7 +14,7 @@
  *   describeChange(field, from, to)               → {field, label, kind, from, to, fromText, toText, text}
  *                                                   text: «Статус: Backlog → In Progress»; archived: «Перенесена в архив» / «Возвращена из архива»
  *   describeEvent(event, dicts?)                  → {seq, type, actor, ts, icon, verb, taskId, taskTitle, changes:[describeChange…], text, system?}
- *                                                   verb: «изменил(а) задачу» / «создал(а) задачу» / «выбрал(а) эпоху 🕊️ 1989» / … ;
+ *                                                   verb: «изменил(а) задачу» / «создал(а) задачу» / «выбрал(а) эру 🕊️ 1989» / … ;
  *                                                   text = verb + change texts (one line). An Excel import by
  *                                                   someone who is not a person of the team (CLI / demo) → system:
  *                                                   actor null, verb «Данные загружены из Excel (80 задач)»
@@ -139,10 +139,10 @@ export function describeEvent(ev, dicts) {
       const items = Array.isArray(p.items) ? p.items : [];
       out.icon = 'settings';
       if (kind === 'person' && items.length === 1 && items[0].value === e.actor && items[0].extra && items[0].extra.era) {
-        // the same icons / names as everywhere else in the UI (notion.js ERA_STYLES, «эпоха»)
+        // the same icons / names as everywhere else in the UI (notion.js ERA_STYLES, «эра»)
         const st = eraStyle(items[0].extra.era);
         out.icon = 'sparkle';
-        out.verb = `выбрал(а) эпоху ${st.name ? `${st.icon} ${st.label || st.name}` : items[0].extra.era}`;
+        out.verb = `выбрал(а) эру ${st.name ? `${st.icon} ${st.label || st.name}` : items[0].extra.era}`;
       } else if (String(e.entity_id || '').endsWith(':*')) {
         out.verb = `изменил(а) порядок в справочнике «${KIND_LABELS[kind] || kind}»`;
       } else {

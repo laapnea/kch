@@ -535,6 +535,36 @@ def test_commands_left_by_a_closed_tab_are_sent_by_another_tab(server, user):
     wait_js(pb, "window.__kch.conn().pending === 0 && localStorage.getItem('kch_outbox') === null")
 
 
+def test_sse_logout_frame_goes_straight_to_the_login_screen(server, user):
+    """A window that shares the session cookie but not localStorage (no 'storage' broadcast reaches it, e.g. a
+    second browser window profile with the cookie copied): POST api/logout elsewhere → its stream gets
+    `event: logout` → login screen at once, without the resync → bootstrap → 401 detour; queued edits stay."""
+    aida = user("Аида")
+    pa = open_harness(aida)
+    twin = user(None)
+    twin.context.add_cookies(aida.context.cookies())
+    pb = open_harness(twin)
+    app = twin.new_page()
+    app.goto(server.url + "#/backlog")
+    app.wait_for_selector(".app .main", timeout=20000)
+    app.wait_for_selector('.conn-status[data-conn="online"]', timeout=20000)
+    app.wait_for_selector(".app[data-views-ready]", timeout=20000)
+    before = js(pb, "window.__kch.sync.info()")
+    t = server.api("Андрей").first_task()
+    pb.route("**/api/commands", lambda r: r.abort())
+    update(pb, t["id"], {"comment": "ждёт после выхода"})
+    wait_js(pb, "window.__kch.conn().pending === 1")
+    js(pa, "window.__kch.actions.logout().then(() => true)")
+    wait_js(pb, "window.__kch.store.getState().auth === 'unauthenticated'", timeout=5000)
+    info = js(pb, "window.__kch.sync.info()")
+    assert info["logouts"] == 1 and info["active"] is False
+    assert info["bootstraps"] == before["bootstraps"], "went straight to the login screen (no re-bootstrap)"
+    assert status(pb)["pending"] == 1                                  # the outbox is paused, not dropped
+    # the full app of that window: the login page replaces the data at once
+    app.wait_for_selector(".auth-card", timeout=5000)
+    assert app.locator(".nt-row").count() == 0 and app.locator(".sidebar").count() == 0
+
+
 def test_logout_in_one_tab_logs_out_the_others_and_keeps_their_queued_edits(server, user):
     aida = user("Аида")
     pa = open_harness(aida)

@@ -24,7 +24,7 @@
 /* eslint-env serviceworker */
 'use strict';
 
-const VERSION = '1.1.0-notion-1';
+const VERSION = '1.1.0-notion-2';
 const PREFIX = 'kch-shell-';
 const CACHE = PREFIX + VERSION;
 const NETWORK_TIMEOUT_MS = 4000;
@@ -44,6 +44,15 @@ const SHELL = [
   'css/themes.css',
   'css/app.css',
   'css/shell.css',
+  // view stylesheets are loaded lazily with ensureCss('css/views/<name>.css') — the import crawl
+  // cannot see them (tests/js/sw.test.mjs checks that every file of css/views/ is listed here)
+  'css/views/table.css',
+  'css/views/kanban.css',
+  'css/views/gantt.css',
+  'css/views/stats.css',
+  'css/views/person.css',
+  'css/views/feed.css',
+  'css/views/settings.css',
   'js/theme-boot.js',
   'js/main.js',
   'js/lib/h.js',
@@ -72,6 +81,12 @@ const SHELL = [
   'js/views/feed.js',
   'js/views/settings.js',
   'js/views/login.js',
+  'js/views/charts.js',
+  'js/views/table-helpers.js',
+  'js/views/kanban-helpers.js',
+  'js/views/gantt-helpers.js',
+  'js/views/feed-helpers.js',
+  'js/lib/css.js',
   'vendor/preact.module.js',
   'vendor/hooks.module.js',
   'vendor/htm.module.js',

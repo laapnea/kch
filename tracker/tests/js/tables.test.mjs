@@ -164,7 +164,9 @@ test('footer: archived hidden count; «+ Новая» defaults from single-value
   assert.deepEqual(TH.newRowDefaults({ status: [NONE] }), {});
   assert.deepEqual(TH.newRowDefaults({}, { lock: { owner: 'Аида' }, defaults: { priority: '1' } }), { owner: 'Аида', priority: '1' });
   assert.deepEqual(TH.newRowDefaults({ status: ['Review'] }, { groupBy: 'status', group: 'Backlog' }), { status: 'Backlog' });
-  assert.deepEqual(TH.newRowDefaults({ status: ['Review'] }, { groupBy: 'status', group: NONE }), {});
+  // the «Без статуса» group creates WITHOUT a status (explicit null — the server keeps it, no «Backlog» default)
+  assert.deepEqual(TH.newRowDefaults({ status: ['Review'] }, { groupBy: 'status', group: NONE }), { status: null });
+  assert.deepEqual(TH.newRowDefaults({}, { groupBy: 'stream', group: NONE }), { stream: null });
   assert.deepEqual(TH.newRowDefaults({ archived: 'only' }), { archived: true });
 });
 
@@ -223,8 +225,8 @@ test('person KPIs (stats.js semantics) and the people gallery', () => {
 
 test('era line and filter keys', () => {
   assert.equal(TH.eraLine({ id: 'lover', label: 'Lover', name: 'Lover', year: 2019 }, { tagline: 'Пастельные облака' }),
-    'Эпоха: Lover (2019) · Пастельные облака');
-  assert.equal(TH.eraLine({ id: 'x', label: 'X', year: null }, null), 'Эпоха: X');
+    'Эра: Lover (2019) · Пастельные облака');
+  assert.equal(TH.eraLine({ id: 'x', label: 'X', year: null }, null), 'Эра: X');
   assert.equal(TH.eraLine({ id: null }, null), '');
   assert.equal(TH.filtersKey({ status: ['A'] }), TH.filtersKey({ status: ['A'], q: '', archived: 'hide' }));
   assert.notEqual(TH.filtersKey({ status: ['A'] }), TH.filtersKey({ status: ['B'] }));

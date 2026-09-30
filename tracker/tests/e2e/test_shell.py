@@ -383,8 +383,8 @@ def test_conflict_dialog_keep_mine(server, users):
     pa.wait_for_selector(".conflict-dialog", timeout=15000)
     text = pa.locator(".conflict-dialog").inner_text()
     assert f"Задачу {tid} уже изменили" in text
-    assert "Пока вы редактировали, поле «Статус» уже изменили" in text
-    assert "Последним задачу менял(а) Андрей, сегодня в" in text
+    # the server names who set THIS field's current value (conflicts[].field_by / field_at)
+    assert "Пока вы редактировали, поле «Статус» изменил(а) Андрей, сегодня в" in text
     # the recommended choice is the primary button and has the focus (Esc = the same)
     assert "btn--primary" in (pa.get_by_role("button", name="Оставить их").get_attribute("class") or "")
     assert "btn--primary" not in (pa.get_by_role("button", name="Перезаписать моим").get_attribute("class") or "")

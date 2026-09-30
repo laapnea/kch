@@ -32,6 +32,10 @@ import { breadcrumbsFor, lastUpdatedTs, relativeUpdated } from './ui-helpers.js'
 
 /** Routes whose pages are edited data (Notion shows «Изменено …» only for real pages / databases). */
 const UPDATED_ROUTES = new Set(['backlog', 'kanban', 'gantt', 'person']);
+/** Settings sections (views/settings.js, #/settings/<id>) → the last breadcrumb. */
+const SETTINGS_SECTION_LABELS = {
+  profile: 'Мой профиль', appearance: 'Оформление', dicts: 'Свойства и справочники', data: 'Данные', about: 'О приложении',
+};
 /** Database pages are always full width: the «Полная ширина» switch would do nothing there. */
 const DB_ROUTES = new Set(['backlog', 'kanban', 'gantt']);
 
@@ -115,7 +119,8 @@ export function Topbar({ route, onMenu }) {
   const updated = useLastUpdated(route);
   useTick(30000);
   const eraOf = (name) => eraStyle(me && me.name === name ? me.era : eraFor(name, dicts)).icon;
-  const crumbs = breadcrumbsFor(route, { task, eraOf });
+  const sectionLabel = route && route.name === 'settings' && route.params ? SETTINGS_SECTION_LABELS[route.params.section] || null : null;
+  const crumbs = breadcrumbsFor(route, { task, eraOf, sectionLabel });
   const others = (presence || []).map((u) => u.name).filter((n) => !me || n !== me.name);
   const fullTask = route && route.full && route.taskId ? route.taskId : null;
   return html`<header class="topbar">

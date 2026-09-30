@@ -731,7 +731,7 @@ export function describeCommand(cmd) {
     }
     case 'task.create': return `новая задача «${truncate((cmd.data && cmd.data.title) || '', 40)}»`;
     case 'task.delete': return `удаление ${cmd.task_id || ''}`.trim();
-    case 'person.prefs': return 'эпоха профиля';
+    case 'person.prefs': return 'эра профиля';
     default: return cmd.kind ? `справочник «${cmd.kind}»` : '';
   }
 }
@@ -745,7 +745,7 @@ export function commandErrorPrefix(cmd) {
     case 'dict.reorder': return 'Порядок не сохранён';
     case 'dict.delete': return 'Значение не удалено';
     case 'dict.upsert': return 'Справочник не изменён';
-    case 'person.prefs': return 'Эпоха не сохранена';
+    case 'person.prefs': return 'Эра не сохранена';
     default: return 'Изменение не сохранено';
   }
 }

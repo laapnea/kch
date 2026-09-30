@@ -23,6 +23,7 @@ import datetime as dt
 import json
 import time
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -257,8 +258,12 @@ def test_new_card_in_no_status_column(server, user):
     page.locator(".board-composer textarea").type("Пока без статуса")
     page.keyboard.press("Enter")
     created = wait_task_titled(api, "Пока без статуса")
-    wait_api(api, created["id"], "status", None)            # the server's «Backlog» default is cleared
+    # created WITHOUT a status in one command (explicit null; no «Backlog» default, no follow-up update)
+    assert created["status"] is None and created["version"] == 1
     wait_col(page, created["id"], NONE)
+    time.sleep(0.5)
+    assert api.task(created["id"])["version"] == 1
+    assert [e["type"] for e in api.history(created["id"])] == ["task.created"]
 
 
 # ─── drag & drop (mouse) ─────────────────────────────────────────────────────
@@ -604,6 +609,12 @@ def test_two_simultaneous_drops_end_in_one_clean_state(server, users):
     pb.wait_for_selector(".conflict-dialog", timeout=20000)
     text = pb.locator(".conflict-dialog").inner_text()
     assert f"Задачу {tid} уже изменили" in text and "Статус" in text
+    # the position (rank) the drop also sent is not a separate decision: only the «Статус» row is shown,
+    # and the sentence names who moved the card (the server's per-field author)
+    rows = pb.locator(".conflict-row:not(.conflict-row--head)")
+    assert [rows.nth(i).get_attribute("data-field") for i in range(rows.count())] == ["status"]
+    assert "Порядок" not in text
+    assert "поле «Статус» изменил(а) Аида" in text
     wait_col(pb, tid, "Review")
     snap(pb, "board-conflict-simultaneous")
     assert api.task(tid)["status"] == "Review"
@@ -764,3 +775,60 @@ def test_empty_database_board_with_subgroups(server_factory, user):
     # the first task brings the sub-groups: one «Без исполнителя» lane
     page.wait_for_selector(f'.board-lane[data-lane="{NONE}"] .board-card[data-task-id="{t["id"]}"]', timeout=10000)
     assert "Без исполнителя" in page.locator(".board-lane-head").inner_text()
+
+
+# ─── the board / timeline embedded in a person page ──────────────────────────
+
+def test_person_page_embedded_views_peek_order_view_menus_and_create(server, user):
+    aida = board_user(user)
+    aida.errors.allow(r"css/views/[\w-]+\.css")
+    api = server.api("Аида")
+    mine = sorted([t for t in api.tasks() if t["owner"] == "Аида"], key=lambda t: t["rank"])
+    assert len(mine) >= 3
+    if mine[0]["status"] != "Done":                   # the table's first task goes to the LAST board column
+        api.update(mine[0]["id"], "status", "Done")
+    table_order = [t["id"] for t in sorted([t for t in api.tasks() if t["owner"] == "Аида"], key=lambda t: t["rank"])]
+    page = open_board(aida, "#/people/" + quote("Аида") + "?view=board")
+    # a live change AFTER the board mounted changes the page's filtered list (the table order it used to
+    # re-publish over the board's)
+    live = server.api("Андрей").create(title="Живая карточка", owner="Аида")
+    page.wait_for_selector(f'.kt-embed .board-card[data-task-id="{live["id"]}"]', timeout=10000)
+    table_order = [t["id"] for t in sorted([t for t in api.tasks() if t["owner"] == "Аида"], key=lambda t: t["rank"])]
+    order = js(page, "() => [...document.querySelectorAll('.kt-embed .board .board-card[data-task-id]')].map((e) => e.dataset.taskId)")
+    assert order and order != table_order
+    assert table_order.index(order[1]) != table_order.index(order[0]) + 1, "the test needs the two orders to differ here"
+    # the peek's ‹ › walk the BOARD order (person.js publishes nothing while the board is shown)
+    card(page, order[0]).click()
+    page.wait_for_selector(f'.peek[data-peek="{order[0]}"]', timeout=5000)
+    page.get_by_role("button", name="Следующая задача").click()
+    page.wait_for_selector(f'.peek[data-peek="{order[1]}"]', timeout=5000)
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".peek", state="detached", timeout=5000)
+    # the board's own view menu, without the locked «Ответственный» sub-groups
+    page.locator('.db-toolbar [aria-label="Настройки представления"]').click()
+    menu = page.locator('[role="menu"]').last
+    menu.wait_for(timeout=5000)
+    text = menu.inner_text()
+    assert "Подгруппы" in text and "Стрим" in text and "Ответственный" not in text
+    page.keyboard.press("Escape")
+
+    # the embedded timeline: its menu has no «Ответственный» grouping; «Создать» plans from today WITH the owner
+    page.get_by_role("tab", name="Хронология").click()
+    page.wait_for_selector(".kt-embed[data-embed=timeline] .tl-bar[data-task-id]", state="attached", timeout=15000)
+    page.locator('.db-toolbar [aria-label="Настройки представления"]').click()
+    menu = page.locator('[role="menu"]').last
+    menu.wait_for(timeout=5000)
+    text = menu.inner_text()
+    assert "Группировка" in text and "Стрим" in text and "Ответственный" not in text
+    page.keyboard.press("Escape")
+    n0 = max(t["num"] for t in api.tasks(archived=True))
+    page.locator(".btn-new-main").click()
+    page.wait_for_selector(".peek textarea.peek-title", timeout=5000)
+    deadline = time.monotonic() + 10
+    while max(t["num"] for t in api.tasks(archived=True)) == n0 and time.monotonic() < deadline:
+        time.sleep(0.1)
+    new = max(api.tasks(archived=True), key=lambda x: x["num"])
+    today = dt.datetime.now(ZoneInfo("Europe/Moscow")).date().isoformat()   # the browser context's timezone
+    assert new["owner"] == "Аида" and new["start_date"] == today, new
+    page.keyboard.press("Escape")
+    page.wait_for_selector(f'.kt-embed .tl-bar[data-task-id="{new["id"]}"]', state="attached", timeout=5000)

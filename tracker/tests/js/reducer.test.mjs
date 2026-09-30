@@ -287,6 +287,13 @@ test('pending create: temp task visible, replaced by the real one (response firs
   assert.ok(isTempId(temp.id));
   assert.equal(temp.rank, 99);
   assert.equal(temp._pending, true);
+  assert.equal(temp.status, 'Backlog', 'no status key → the server default «Backlog»');
+  // an explicit null («Без статуса» column / group) stays null, like on the server
+  const noStatus = tempTaskFrom({ title: 'Без статуса', status: null }, { cmdId: 'n0' });
+  assert.equal(noStatus.status, null);
+  assert.equal(tempTaskFrom({ title: 'x', status: '' }, { cmdId: 'n00' }).status, null);
+  assert.equal(buildCreateCommand({ title: 'x', status: null }, { cmdId: 'c0' }).data.status, null, 'the command keeps the explicit null');
+  assert.ok(!('status' in buildCreateCommand({ title: 'x' }, { cmdId: 'c1' }).data));
   s = reduce(s, { type: A.OPTIMISTIC_CREATE, cmdId: 'n1', task: temp });
   s = reduce(s, { type: A.CMD_QUEUED, cmd });
   const vis = visibleTasks(s);

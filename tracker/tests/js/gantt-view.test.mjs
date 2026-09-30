@@ -268,3 +268,13 @@ test('perf: 300 tasks × 180 days — layout + links + header well under a frame
   const ms = (performance.now() - t0) / 10;
   assert.ok(ms < 16, `layout pipeline took ${ms.toFixed(2)} ms`);
 });
+
+test('timelineMenu: a locked owner (person page) hides the «Ответственный» grouping', async () => {
+  const { timelineMenu } = await import('../../kch_tracker/static/js/views/gantt.js');
+  const prefs = H.normalizePrefs({});
+  const keys = (items) => items.filter((i) => i.key).map((i) => i.key);
+  assert.ok(keys(timelineMenu(prefs)).includes('group:owner'));
+  const locked = keys(timelineMenu(prefs, { lock: { owner: 'Аида' } }));
+  assert.ok(!locked.includes('group:owner'));
+  assert.ok(locked.includes('group:stream') && locked.includes('group:none'));
+});

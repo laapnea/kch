@@ -259,6 +259,17 @@ def test_grouping_collapsible_groups_footer_count_archive_hint_and_calc(server, 
     t = wait_task(api, "Создана в группе Review")
     assert t["status"] == "Review"
     page.keyboard.press("Escape")
+    # … and inside «Без статуса» WITHOUT a status (explicit null: no server-side «Backlog» default)
+    if "__none__" in counts:
+        page.locator('.kt-table tr.nt-group[data-group="__none__"]').scroll_into_view_if_needed()
+        add = page.locator(".kt-table .nt-add-row").nth([g for g, _ in groups].index("__none__"))
+        add.locator(".nt-add-label").click()
+        page.wait_for_function("() => document.activeElement && document.activeElement.matches('.nt-add-input input')", timeout=5000)
+        page.keyboard.type("Создана без статуса")
+        page.keyboard.press("Enter")
+        t = wait_task(api, "Создана без статуса")
+        assert t["status"] is None and t["version"] == 1
+        page.keyboard.press("Escape")
     shot(page, "tables-backlog-grouped-d-light")
     # back to no grouping
     open_view_options(page)
@@ -436,7 +447,7 @@ def test_person_page_era_scope_kpis_and_linked_views(server, user):
     assert page.locator(".kt-person .page-cover").count() == 1
     assert page.locator(".kt-person .page-icon").inner_text().strip() == "🐍"
     assert page.locator(".kt-person .page-title").inner_text().strip() == "Иван"
-    assert page.locator(".kt-person .page-desc").inner_text().startswith("Эпоха: reputation (2017) · ")
+    assert page.locator(".kt-person .page-desc").inner_text().startswith("Эра: reputation (2017) · ")
     assert page.locator(".page-cover-btn", has_text="Сменить обложку").count() == 0     # not my page
 
     # KPIs = the same semantics as stats.js, computed independently from the API
@@ -480,7 +491,7 @@ def test_person_page_era_scope_kpis_and_linked_views(server, user):
     page.locator('.kt-person .view-tab[data-view="table"]').click()
     page.wait_for_selector(".kt-table tr.nt-row", timeout=5000)
 
-    # my own page: «Сменить обложку» (EraPicker) and «Эпоха: …» on the cover
+    # my own page: «Сменить обложку» (EraPicker) and «Эра: …» on the cover
     page = open_app(aida, "#/me")
     assert page.locator(".kt-person").get_attribute("data-era") == "lover"
     assert page.locator(".page-cover-btn", has_text="Сменить обложку").count() == 1

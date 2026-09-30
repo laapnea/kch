@@ -40,11 +40,11 @@ export function EraPicker({ anchor, value = null, onSelect, onClose, onPreview, 
     if (b) b.focus({ preventScroll: true });
   }, []);
   return html`<${Popover} anchor=${anchor} onClose=${close} placement=${placement} className="popover cover-picker" label="Обложка страницы" autoFocus=${false}>
-    <div class="cover-picker-head"><div class="view-tabs" role="tablist"><span class="view-tab is-active" role="tab" aria-selected="true">Эпохи</span></div>
+    <div class="cover-picker-head"><div class="view-tabs" role="tablist"><span class="view-tab is-active" role="tab" aria-selected="true">Эры</span></div>
       <span class="spacer"></span><span class="cover-picker-hint muted">${value ? 'Сейчас: ' + ((ERA_STYLE_LIST.find((e) => e.id === value) || {}).label || '') : ''}</span></div>
     <div class="cover-picker-body">
       <div class="cover-picker-section">Обложка, иконка, шрифт и цвет страницы — видно всей команде</div>
-      <div class="cover-grid" role="listbox" aria-label="Эпохи" ref=${gridRef} onKeyDown=${onKeyDown}
+      <div class="cover-grid" role="listbox" aria-label="Эры" ref=${gridRef} onKeyDown=${onKeyDown}
         onPointerLeave=${() => onPreview && onPreview(null)}>
         ${ERA_STYLE_LIST.map((e, i) => html`<button key=${e.id} type="button" role="option" aria-selected=${e.id === value ? 'true' : 'false'}
           class=${'cover-option' + (e.id === value ? ' is-selected' : '')} data-era-option=${e.id} tabindex=${i === focus ? '0' : '-1'}

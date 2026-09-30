@@ -38,8 +38,7 @@
 .nt-th--sorted .nt-th-inner > .ui-icon:first-child { color: var(--accent-text); }
 
 /* one line per row, like Notion (and the windowing relies on equal row heights) */
-.kt-table .nt-cell .deps,
-.kt-table .nt-cell .prop-text { white-space: nowrap; }
+.kt-table .nt-cell .deps { white-space: nowrap; } /* .deps is white-space: normal in shell.css */
 
 /* windowing spacers: no grid lines, no background — and never a scroll-anchoring node (after a jump into a
    spacer, anchoring to it would chase the re-rendered slice down to the end of the list) */

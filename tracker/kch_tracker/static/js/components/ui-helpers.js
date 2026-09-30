@@ -4,8 +4,8 @@
  *
  *   import { taskIcon, fieldIcon, whenClass, jiraLabel, splitDeps, defaultsFromFilters, filterPills,
  *            breadcrumbsFor, searchTasks, highlightParts, pushRecent, placePopover, lastUpdatedTs,
- *            conflictSummary, presenceTip, timeHM, parseSort, formatSort, mostUsedValue, parseDateInput,
- *            monthGrid, viewHref, PAGES, DB_VIEWS, FILTER_PROPS } from '../components/ui-helpers.js';
+ *            conflictSummary, visibleConflicts, conflictAuthor, presenceTip, timeHM, parseSort, formatSort,
+ *            mostUsedValue, parseDateInput, monthGrid, viewHref, PAGES, DB_VIEWS, FILTER_PROPS } from '../components/ui-helpers.js';
  *
  *   taskIcon(task)                 → '📄' | '🐞' (BugFix) | '🔬' (Исследование) — page icon of a task
  *   fieldIcon(field)               → ui-icons name of a property (Notion property-type icons)
@@ -20,7 +20,9 @@
  *   pushRecent(list, item, max)    → new MRU list of {kind, key, …} (dedup by kind+key)
  *   placePopover(anchorRect, size, viewport, {placement, offset, margin}) → {left, top, placement, maxHeight}
  *   lastUpdatedTs(tasks, pred?)    → the latest updated_at (ISO) or null
- *   conflictSummary(entry, labelOf) → {title, text, by, at} — RU copy for the ConflictDialog
+ *   conflictSummary(entry, labelOf) → {title, text, by, at, rows} — RU copy for the ConflictDialog (per-field
+ *     authors field_by/field_at when the server sends them; «Порядок» hidden next to a real field)
+ *   visibleConflicts(list), conflictAuthor(c) → {by, at, exact}
  *   atText(ts)                     → «сегодня в 14:02» / «вчера в 14:02» / «11 авг в 17:25» (sentences)
  *   presenceTip(names)             → «Андрей, Юля сейчас здесь»
  *   timeHM(ts)                     → '14:02' (local)
@@ -65,14 +67,15 @@ export const FILTER_PROPS = Object.freeze([
   Object.freeze({ key: 'type', label: 'Тип', kind: 'type', icon: 'select', type: 'list' }),
   Object.freeze({ key: 'priority', label: 'Приоритет', kind: 'priority', icon: 'flag', type: 'list' }),
   Object.freeze({ key: 'archived', label: 'Архив', icon: 'archive', type: 'archived' }),
-  Object.freeze({ key: 'overdue', label: 'Просроченные', icon: 'clock', type: 'bool' }),
+  Object.freeze({ key: 'overdue', label: 'Просроченные', icon: 'clock', type: 'bool', toggleLabel: 'Только просроченные' }),
+  Object.freeze({ key: 'dueWeek', label: 'Дедлайн ≤ 7 дн.', icon: 'calendar', type: 'bool', toggleLabel: 'Только с дедлайном ≤ 7 дн.' }),
   Object.freeze({ key: 'quality', label: 'Качество данных', icon: 'warning', type: 'quality' }),
 ]);
 
 export const ARCHIVED_LABELS = Object.freeze({ hide: 'скрыть', show: 'показать', only: 'только архив' });
 
 const LIST_KEYS = ['stream', 'owner', 'status', 'type', 'priority'];
-const DB_FILTER_KEYS = ['stream', 'owner', 'status', 'type', 'priority', 'q', 'archived', 'overdue', 'quality', 'sort'];
+const DB_FILTER_KEYS = ['stream', 'owner', 'status', 'type', 'priority', 'q', 'archived', 'overdue', 'dueWeek', 'quality', 'sort'];
 
 // ─── tasks ───────────────────────────────────────────────────────────────────
 
@@ -422,36 +425,72 @@ export function atText(ts, nowMs = Date.now()) {
 }
 
 /**
+ * The conflict rows worth showing: «Порядок» (rank — the position a board drag also sends) only when no real
+ * property conflicts too; a status/owner conflict of a drag is what the person has to decide.
+ */
+export function visibleConflicts(list) {
+  const arr = Array.isArray(list) ? list.filter(Boolean) : [];
+  const real = arr.filter((c) => c.field !== 'rank');
+  return real.length ? real : arr;
+}
+
+/**
+ * Who set the CURRENT value of a conflicting field: the server's per-field author (conflicts[].field_by /
+ * field_at, api processor) → {by, at, exact:true}; older servers / client-side checks only know the task's
+ * last editor (by / at) → {by, at, exact:false}.
+ */
+export function conflictAuthor(c) {
+  if (c && c.field_by) return { by: c.field_by, at: c.field_at || null, exact: true };
+  return { by: (c && c.by) || null, at: (c && c.at) || null, exact: false };
+}
+
+/**
  * RU copy for a conflict entry (ConflictDialog). The dialog's table shows the values; the text explains.
- * c.by / c.at are the task's LAST editor before our command (the server does not track per-field
- * authors), so the text never claims that this person changed this very field:
- * One field: «Пока вы редактировали, поле «Статус» уже изменили. Последним задачу менял(а) Андрей, сегодня в 12:03.»
- * Several:   «Пока вы редактировали, эти поля уже изменили. Последним …»
- * labelOf(field) → «Статус». Returns {title, text, by, at}.
+ * With per-field authors (field_by / field_at):
+ *   one field:  «Пока вы редактировали, поле «Статус» изменил(а) Андрей, сегодня в 12:03.»
+ *   one author: «Пока вы редактировали, эти поля изменил(а) Андрей, сегодня в 12:03.»
+ *   several:    «Пока вы редактировали, эти поля уже изменили: «Статус» — Андрей, сегодня в 12:03; «Дедлайн» — Юля, вчера в 09:05.»
+ * Without them (by / at = the task's LAST editor), the text never claims that this person changed this very field:
+ *   «Пока вы редактировали, поле «Статус» уже изменили. Последним задачу менял(а) Андрей, сегодня в 12:03.»
+ * The «Порядок» (rank) row is left out when a real field conflicts too (visibleConflicts).
+ * labelOf(field) → «Статус». Returns {title, text, by, at, rows:[{c, by, at, exact}]} (at = display text).
  */
 export function conflictSummary(entry, labelOf = (f) => f, valueOf = null, nowMs = Date.now()) { // eslint-disable-line no-unused-vars
-  const list = entry && Array.isArray(entry.conflicts) ? entry.conflicts : [];
+  const list = visibleConflicts(entry && entry.conflicts);
   const taskId = entry && entry.taskId ? entry.taskId : '';
+  const title = taskId ? `Задачу ${taskId} уже изменили` : 'Задачу уже изменили';
+  const authors = list.map(conflictAuthor);
+  const rows = list.map((c, i) => ({ c, by: authors[i].by, at: atText(authors[i].at, nowMs), exact: authors[i].exact }));
+  const what = list.length === 1 ? `поле «${labelOf(list[0].field)}»` : 'эти поля';
+  const latestOf = (xs) => xs.reduce((m, a) => (a.at && (!m || a.at > m) ? a.at : m), null);
+  if (list.length && authors.every((a) => a.exact)) {
+    const names = [...new Set(authors.map((a) => a.by))];
+    if (names.length === 1) {
+      const at = atText(latestOf(authors), nowMs);
+      return { title, text: `Пока вы редактировали, ${what} изменил(а) ${names[0]}${at ? ', ' + at : ''}.`, by: names[0], at, rows };
+    }
+    const parts = rows.map((r) => `«${labelOf(r.c.field)}» — ${r.by}${r.at ? ', ' + r.at : ''}`);
+    return { title, text: `Пока вы редактировали, эти поля уже изменили: ${parts.join('; ')}.`, by: names.join(', '), at: atText(latestOf(authors), nowMs), rows };
+  }
   const bys = [...new Set(list.map((c) => c.by).filter(Boolean))];
   const by = bys.join(', ') || '';
-  const latest = list.reduce((m, c) => (c.at && (!m || c.at > m) ? c.at : m), null);
-  const at = atText(latest, nowMs);
-  const title = taskId ? `Задачу ${taskId} уже изменили` : 'Задачу уже изменили';
-  const head = list.length === 1
-    ? `Пока вы редактировали, поле «${labelOf(list[0].field)}» уже изменили.`
-    : 'Пока вы редактировали, эти поля уже изменили.';
+  const at = atText(list.reduce((m, c) => (c.at && (!m || c.at > m) ? c.at : m), null), nowMs);
+  const head = `Пока вы редактировали, ${what} уже изменили.`;
   const tail = by ? ` Последним задачу менял(а) ${by}${at ? ', ' + at : ''}.` : '';
-  return { title, text: head + tail, by, at };
+  return { title, text: head + tail, by, at, rows };
 }
 
 // ─── sort param ──────────────────────────────────────────────────────────────
+
+/** Sortable keys besides FIELDS (timestamps: «Закрыто за неделю» on the stats page links with ?sort=-closed_at). */
+const EXTRA_SORT_KEYS = ['rank', 'updated_at', 'created_at', 'closed_at'];
 
 /** 'deadline' → asc, '-deadline' → desc; unknown field → null. */
 export function parseSort(s) {
   if (!s || typeof s !== 'string') return null;
   const desc = s.startsWith('-');
   const key = desc ? s.slice(1) : s;
-  if (!FIELD_BY_KEY[key] && key !== 'rank' && key !== 'updated_at' && key !== 'created_at') return null;
+  if (!FIELD_BY_KEY[key] && !EXTRA_SORT_KEYS.includes(key)) return null;
   return { key, dir: desc ? 'desc' : 'asc' };
 }
 

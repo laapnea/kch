@@ -9,9 +9,9 @@
  *     title, description,  strings or nodes
  *     cover = false,       true → var(--cover) of the enclosing era scope (person pages: App puts data-era on .main);
  *                          an era id ('lover') → that era's cover; 'default' → neutral cover
- *     eraPicker = false,   «Сменить обложку» + «Эпоха: Lover» buttons on the cover → EraPicker for MY era
+ *     eraPicker = false,   «Сменить обложку» + «Эра: Lover» buttons on the cover → EraPicker for MY era
  *                          (use on my own person page); hovering a cover previews it
- *     era = null,          era id shown on the «Эпоха: …» button / selected in the picker
+ *     era = null,          era id shown on the «Эра: …» button / selected in the picker
  *     coverActions = null, extra nodes in the cover action group
  *     db = false,          database page: full width, compact header (32 px title, inline icon)
  *     full = null,         full width (null → db pages always, other pages follow ui.fullWidth); alias: fullWidth
@@ -119,7 +119,7 @@ export function Page({
       ${eraPicker || coverActions ? html`<div class=${'page-cover-actions' + (picker ? ' is-visible' : '')}>
         ${eraPicker ? html`<button type="button" class="page-cover-btn" ref=${pickBtn} aria-haspopup="dialog" aria-expanded=${picker ? 'true' : 'false'}
           onClick=${() => setPicker(!picker)}>Сменить обложку</button>
-          <button type="button" class="page-cover-btn" onClick=${() => setPicker(true)} title="Эпоха задаёт обложку, иконку, шрифт и цвет вашей страницы">Эпоха: ${eraName}</button>` : null}
+          <button type="button" class="page-cover-btn" onClick=${() => setPicker(true)} title="Эра задаёт обложку, иконку, шрифт и цвет вашей страницы">Эра: ${eraName}</button>` : null}
         ${coverActions}
       </div>` : null}
       ${picker ? html`<${EraPicker} anchor=${pickBtn} value=${shownEra} onPreview=${setPreview}

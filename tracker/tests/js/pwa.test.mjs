@@ -45,3 +45,39 @@ test('manifest icons exist with the declared sizes; maskable and 180px apple ico
   assert.match(svg, /^<svg[^>]+viewBox="0 0 512 512"/);
   assert.ok(!/href=|https?:\/\/(?!www\.w3\.org)/.test(svg), 'svg is self-contained');
 });
+
+// theme-boot.js — classic <head> script: applies the last scheme AND the default page font before the first paint
+import vm from 'node:vm';
+
+function runThemeBoot(storage, { throwOnGet = false } = {}) {
+  const props = {};
+  const attrs = {};
+  const meta = { content: null, setAttribute(k, v) { this[k] = v; } };
+  const documentElement = {
+    style: { setProperty: (k, v) => { props[k] = v; }, colorScheme: '' },
+    setAttribute: (k, v) => { attrs[k] = v; },
+  };
+  const ctx = vm.createContext({
+    window: {
+      localStorage: {
+        getItem: (k) => { if (throwOnGet) throw new Error('blocked'); return k in storage ? storage[k] : null; },
+      },
+    },
+    document: { documentElement, querySelector: (sel) => (sel === 'meta[name="theme-color"]' ? meta : null) },
+  });
+  vm.runInContext(readFileSync(STATIC + 'js/theme-boot.js', 'utf8'), ctx, { filename: 'theme-boot.js' });
+  return { props, attrs, meta, colorScheme: documentElement.style.colorScheme };
+}
+
+test('theme-boot.js: resolved scheme + «Шрифт страниц по умолчанию» applied before the modules load', () => {
+  const dark = runThemeBoot({ kch_theme_resolved: 'dark', kch_default_page_font: 'serif' });
+  assert.equal(dark.attrs['data-theme'], 'dark');
+  assert.equal(dark.colorScheme, 'dark');
+  assert.equal(dark.meta.content, '#191919');
+  assert.equal(dark.props['--page-font'], 'var(--font-serif)');
+  assert.equal(runThemeBoot({ kch_default_page_font: 'mono' }).props['--page-font'], 'var(--font-mono)');
+  const none = runThemeBoot({ kch_default_page_font: 'comic-sans; color:red' });
+  assert.deepEqual(none.props, {}, 'only the known fonts are applied');
+  assert.deepEqual(none.attrs, {});
+  assert.deepEqual(runThemeBoot({}, { throwOnGet: true }).props, {}, 'blocked storage never throws');
+});

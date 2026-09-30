@@ -719,9 +719,11 @@ const LIST_KEYS = ['stream', 'owner', 'status', 'type', 'priority'];
 export function emptyFilters() {
   return {
     stream: [], owner: [], status: [], type: [], priority: [],
-    q: '', archived: 'hide', overdue: false, quality: null,
+    q: '', archived: 'hide', overdue: false, dueWeek: false, quality: null,
   };
 }
+
+const truthy = (v) => v === true || v === 'true' || v === '1' || v === 1;
 
 /** Fill missing keys with defaults and coerce types. */
 export function normalizeFilters(f) {
@@ -734,7 +736,8 @@ export function normalizeFilters(f) {
   }
   out.q = typeof f.q === 'string' ? f.q : '';
   out.archived = ARCHIVED_MODES.includes(f.archived) ? f.archived : 'hide';
-  out.overdue = f.overdue === true || f.overdue === 'true' || f.overdue === '1' || f.overdue === 1;
+  out.overdue = truthy(f.overdue);
+  out.dueWeek = truthy(f.dueWeek);
   out.quality = QUALITY_KEYS.includes(f.quality) ? f.quality : null;
   return out;
 }
@@ -747,6 +750,7 @@ export function activeFilterCount(filters) {
   if (f.q.trim()) n++;
   if (f.archived !== 'hide') n++;
   if (f.overdue) n++;
+  if (f.dueWeek) n++;
   if (f.quality) n++;
   return n;
 }
@@ -773,12 +777,13 @@ function listMatch(list, value) {
 /**
  * Filter tasks (returns a new array, input order kept).
  * filters: {stream,owner,status,type,priority: string[] ('__none__' matches null; [] = any),
- *           q, archived:'hide'|'show'|'only', overdue:boolean, quality:null|QUALITY_KEY}
+ *           q, archived:'hide'|'show'|'only', overdue:boolean, dueWeek:boolean, quality:null|QUALITY_KEY}
+ * overdue / dueWeek use taskFlags (open tasks only: deadline < today / today ≤ deadline ≤ today+7).
  */
 export function applyFilters(tasks, filters, dicts, today) {
   const f = normalizeFilters(filters);
   const t = today == null ? todayISO() : today;
-  const needFlags = f.overdue || f.quality;
+  const needFlags = f.overdue || f.dueWeek || f.quality;
   const out = [];
   for (const task of tasks || []) {
     if (!task) continue;
@@ -794,6 +799,7 @@ export function applyFilters(tasks, filters, dicts, today) {
     if (needFlags) {
       const fl = taskFlags(task, dicts, t);
       if (f.overdue && !fl.overdue) continue;
+      if (f.dueWeek && !fl.dueWeek) continue;
       if (f.quality && !fl[QUALITY_FLAG[f.quality]]) continue;
     }
     out.push(task);
@@ -925,6 +931,7 @@ export function filtersToParams(filters) {
   if (f.q.trim()) p.set('q', f.q.trim());
   if (f.archived !== 'hide') p.set('archived', f.archived);
   if (f.overdue) p.set('overdue', '1');
+  if (f.dueWeek) p.set('dueWeek', '1');
   if (f.quality) p.set('quality', f.quality);
   return p;
 }
@@ -949,6 +956,7 @@ export function paramsToFilters(params) {
   raw.q = get('q') || '';
   raw.archived = get('archived') || 'hide';
   raw.overdue = get('overdue');
+  raw.dueWeek = get('dueWeek');
   raw.quality = get('quality') || null;
   return normalizeFilters(raw);
 }

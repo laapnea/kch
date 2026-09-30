@@ -61,10 +61,10 @@ test('describeEvent / eventLine for every event type', () => {
   assert.equal(describeEvent({ type: 'task.created', actor: 'А', entity_id: 'T-1', payload: { task: t } }).verb, 'создал(а) задачу');
   assert.equal(describeEvent({ type: 'task.deleted', actor: 'А', entity_id: 'T-1', payload: { task: t } }).icon, 'delete');
   assert.match(describeEvent({ type: 'dict.renamed', actor: 'А', payload: { kind: 'status', old: 'A', new: 'B', tasks: [t, t] } }).verb, /2 задачи/);
-  assert.equal(describeEvent({ type: 'dict.changed', actor: 'Аида', entity_id: 'person:Аида', payload: { kind: 'person', items: [{ value: 'Аида', extra: { era: 'lover' } }] } }).verb, 'выбрал(а) эпоху 💗 Lover');
+  assert.equal(describeEvent({ type: 'dict.changed', actor: 'Аида', entity_id: 'person:Аида', payload: { kind: 'person', items: [{ value: 'Аида', extra: { era: 'lover' } }] } }).verb, 'выбрал(а) эру 💗 Lover');
   // the same icons / words as the rest of the UI (notion.js ERA_STYLES; review: 📸 / «эру» in the feed)
-  assert.equal(describeEvent({ type: 'dict.changed', actor: 'Артем', entity_id: 'person:Артем', payload: { kind: 'person', items: [{ value: 'Артем', extra: { era: '1989' } }] } }).verb, 'выбрал(а) эпоху 🕊️ 1989');
-  assert.equal(describeEvent({ type: 'dict.changed', actor: 'Ю', entity_id: 'person:Ю', payload: { kind: 'person', items: [{ value: 'Ю', extra: { era: 'debut' } }] } }).verb, 'выбрал(а) эпоху 🤠 Debut');
+  assert.equal(describeEvent({ type: 'dict.changed', actor: 'Артем', entity_id: 'person:Артем', payload: { kind: 'person', items: [{ value: 'Артем', extra: { era: '1989' } }] } }).verb, 'выбрал(а) эру 🕊️ 1989');
+  assert.equal(describeEvent({ type: 'dict.changed', actor: 'Ю', entity_id: 'person:Ю', payload: { kind: 'person', items: [{ value: 'Ю', extra: { era: 'debut' } }] } }).verb, 'выбрал(а) эру 🤠 Debut');
   assert.match(describeEvent({ type: 'dict.changed', actor: 'А', entity_id: 'status:*', payload: { kind: 'status', items: [] } }).verb, /порядок/);
   assert.match(describeEvent({ type: 'dict.deleted', actor: 'А', payload: { kind: 'stream', value: 'X' } }).verb, /удалил/);
   assert.match(describeEvent({ type: 'import.done', actor: 'А', payload: { summary: { tasks: 5 } } }).verb, /5 задач/);

@@ -39,7 +39,7 @@
  * Person page / people gallery
  *   personKpis(tasks, dicts, today) → {active, inProgress, overdue, dueWeek, closedWeek}   (stats.js semantics)
  *   peopleCards(tasks, dicts, today, meName) → [{name, era, active, overdue, week, total}] (me first)
- *   eraLine(style, meta) → «Эпоха: Lover (2019) · tagline»
+ *   eraLine(style, meta) → «Эра: Lover (2019) · tagline»
  * Misc
  *   filtersKey(filters) → stable string for memo keys
  */
@@ -229,8 +229,8 @@ export function archivedHiddenCount(tasks, filters, dicts, today) {
 export function newRowDefaults(filters, { lock = {}, defaults = {}, groupBy = null, group = undefined } = {}) {
   const out = defaultsFromFilters(normalizeFilters(filters), { ...(defaults || {}), ...(lock || {}) });
   if (groupBy && group !== undefined) {
-    if (group === NONE || group == null) delete out[groupBy];
-    else out[groupBy] = group;
+    // the «Без …» group creates an EMPTY value (explicit null: the server keeps it, no «Backlog» default)
+    out[groupBy] = group === NONE || group == null ? null : group;
   }
   return out;
 }
@@ -313,10 +313,10 @@ export function peopleCards(tasks, dicts, today, meName = null, myEra = null) {
   });
 }
 
-/** «Эпоха: Lover (2019) · Пастельные облака…» (style = notion eraStyle, meta = eras.eraById). */
+/** «Эра: Lover (2019) · Пастельные облака…» (style = notion eraStyle, meta = eras.eraById). */
 export function eraLine(style, meta) {
   if (!style || !style.id) return '';
-  const head = `Эпоха: ${style.label || style.name}${style.year ? ` (${style.year})` : ''}`;
+  const head = `Эра: ${style.label || style.name}${style.year ? ` (${style.year})` : ''}`;
   return meta && meta.tagline ? `${head} · ${meta.tagline}` : head;
 }
 
@@ -324,5 +324,5 @@ export function eraLine(style, meta) {
 
 export function filtersKey(filters) {
   const f = normalizeFilters(filters);
-  return JSON.stringify([f.stream, f.owner, f.status, f.type, f.priority, f.q, f.archived, f.overdue, f.quality]);
+  return JSON.stringify([f.stream, f.owner, f.status, f.type, f.priority, f.q, f.archived, f.overdue, f.dueWeek, f.quality]);
 }

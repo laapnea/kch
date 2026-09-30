@@ -185,7 +185,7 @@ export function FilterMenu({ anchor, filters, onChange, onClose, initialKey = nu
         }))];
     } else if (p.type === 'bool') {
       items = [{ type: 'section', label: p.label },
-        { key: 'on', label: 'Только просроченные', toggle: true, checked: !!f[p.key], keepOpen: true, onSelect: () => onChange({ ...f, [p.key]: !f[p.key] }) }];
+        { key: 'on', label: p.toggleLabel || p.label, toggle: true, checked: !!f[p.key], keepOpen: true, onSelect: () => onChange({ ...f, [p.key]: !f[p.key] }) }];
     } else if (p.type === 'quality') {
       items = [{ type: 'section', label: 'Качество данных' },
         { key: 'none', label: 'Не фильтровать', radio: true, checked: !f.quality, selected: !f.quality, onSelect: () => onChange({ ...f, quality: null }) },

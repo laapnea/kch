@@ -197,14 +197,17 @@ export function buildCreateCommand(data, { cmdId } = {}) {
   return { cmd_id: cmdId || newCmdId(), type: 'task.create', data: normalizePatch(data) };
 }
 
-/** Temp task shown until the create resolves (id = tmp-<cmdId>, _pending = true). */
+/**
+ * Temp task shown until the create resolves (id = tmp-<cmdId>, _pending = true). Status: the server's rule —
+ * «Backlog» only when `data` has no status key; an explicit null («Без статуса») stays null.
+ */
 export function tempTaskFrom(data, { cmdId, actor = null, rank = null, now = null } = {}) {
   const d = normalizePatch(data);
   const ts = now || new Date().toISOString();
   return {
     id: tempIdFor(cmdId), num: null,
     title: d.title ?? '', stream: d.stream ?? null, jira: d.jira ?? null, type: d.type ?? null,
-    status: d.status ?? 'Backlog', owner: d.owner ?? null, priority: d.priority ?? null,
+    status: hasOwn(d, 'status') ? d.status : 'Backlog', owner: d.owner ?? null, priority: d.priority ?? null,
     start_date: d.start_date ?? null, end_date: d.end_date ?? null, deadline: d.deadline ?? null,
     depends_on: d.depends_on ?? null, progress: d.progress ?? null, comment: d.comment ?? null,
     archived: d.archived ?? false,

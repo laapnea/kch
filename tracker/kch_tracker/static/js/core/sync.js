@@ -19,7 +19,8 @@
  *   sync.resync({hard}) / sync.reconnect() / sync.info() / sync.clientId (see the `sync` object).
  *
  * Stream: EventSource('api/stream?since=<seq>&client_id=<id>'), named events hello / tx / presence /
- * resync. tx frames are coalesced into one TX_BATCH per ~16 ms. broadcastAuth('login'|'logout', name)
+ * resync / logout (this cookie was logged out → login screen at once, outbox kept). tx frames are
+ * coalesced into one TX_BATCH per ~16 ms. broadcastAuth('login'|'logout', name)
  * tells the other tabs of the browser (localStorage 'kch_auth_event'): a logout — or a login as someone
  * else — elsewhere stops this tab's session (login screen); a login of the same person restarts it. Connection state in the store:
  * conn = {status:'online'|'connecting'|'offline', mode:'sse'|'polling'}. Reconnects are driven here
@@ -130,7 +131,7 @@ const st = {
   heartbeatTimer: null,
   hiddenAt: null,
   listenersOn: false,
-  counters: { bootstraps: 0, resyncs: 0, hardResyncs: 0, sseOpens: 0, hellos: 0, polls: 0, errors: 0 },
+  counters: { bootstraps: 0, resyncs: 0, hardResyncs: 0, sseOpens: 0, hellos: 0, polls: 0, errors: 0, logouts: 0 },
   lastHelloAt: null,
   lastEventAt: null,
 };
@@ -224,6 +225,13 @@ function openStream(opts = {}) {
     const d = parse(e);
     if (d && Array.isArray(d.users)) dispatch({ type: A.PRESENCE, users: d.users });
   });
+  es.addEventListener('logout', () => {
+    // this session's cookie was logged out (another tab / window of this browser, POST api/logout):
+    // straight to the login screen — no resync → bootstrap → 401 round trip; the `resync` that follows
+    // on the same stream is ignored (the stream is closed here)
+    if (st.es !== es || gen !== st.gen) return;
+    onServerLogout();
+  });
   es.addEventListener('resync', () => {
     if (st.es !== es || gen !== st.gen) return;
     closeES(); // the server closes the stream after `resync`; do not let it look like a failure
@@ -236,6 +244,20 @@ function openStream(opts = {}) {
     const fatal = es.readyState === 2; // CLOSED: HTTP error (401/5xx/wrong type) — the browser gave up
     onStreamFailure(fatal);
   };
+}
+
+/**
+ * SSE `logout`: the same as a logout broadcast by another tab — auth 'unauthenticated' (main.js unmounts the
+ * app and shows the login screen, so no stale data stays visible), the session stops, buffered tx frames
+ * are dropped; the outbox is paused and KEPT (sent after the next login of the same person).
+ */
+function onServerLogout() {
+  closeES();
+  clearTimer('txTimer');
+  st.txBuf = [];
+  st.counters.logouts += 1;
+  if (getState().auth !== 'unauthenticated') dispatch({ type: S.AUTH, auth: 'unauthenticated' }); // the watcher stops the session
+  if (st.active || st.starting) stopSession({ leave: false });
 }
 
 function onStreamFailure(fatal) {

@@ -5,10 +5,11 @@
  *   export default function View({route})
  *       Page «✅ Задачи» → DatabaseBlock (tab «Хронология», the same URL-synced FilterPills / FilterMenu / search as
  *       the table — #/gantt?owner=Аида works) → Timeline. «Создать» makes a task planned from today (3 days).
- *   export function Timeline({tasks, allTasks?, embedded=false})
+ *   export function Timeline({tasks, allTasks?, embedded=false, lock={}})
  *       The timeline block itself (reusable, e.g. inside a person page's linked view: pass the filtered tasks;
- *       embedded → fixed height instead of filling the page). View options come from useGanttPrefs().
- *   export function timelineMenu(prefs, {mobile}) → Menu items for the DatabaseBlock «···» button
+ *       embedded → fixed height instead of filling the page; lock={owner} → no «Ответственный» grouping, the
+ *       page's DatabaseBlock «Создать» carries the owner in its newDefaults). View options come from useGanttPrefs().
+ *   export function timelineMenu(prefs, {mobile, lock}) → Menu items for the DatabaseBlock «···» button
  *       (Группировка: Нет / Стрим / Ответственный · Цвет полос: Стрим / Статус · Порядок строк · «Без сроков» ·
  *       «Связи» · «Показать таблицу»)
  *   export function useGanttPrefs() → [prefs, setGanttPrefs(patch)]   (localStorage 'kch_gantt', shared by all
@@ -98,7 +99,7 @@ export function useGanttPrefs() {
   return [p, setGanttPrefs];
 }
 
-export function timelineMenu(p, { mobile = false } = {}) {
+export function timelineMenu(p, { mobile = false, lock = {} } = {}) {
   const set = setGanttPrefs;
   const radio = (key, v, label) => ({
     key: key + ':' + v, label, radio: true, checked: p[key] === v, selected: p[key] === v, keepOpen: true,
@@ -109,7 +110,7 @@ export function timelineMenu(p, { mobile = false } = {}) {
     { type: 'section', label: 'Группировка' },
     radio('group', 'none', 'Без группировки'),
     radio('group', 'stream', 'Стрим'),
-    radio('group', 'owner', 'Ответственный'),
+    ...(lock && lock.owner != null ? [] : [radio('group', 'owner', 'Ответственный')]),
     { type: 'section', label: 'Цвет полос' },
     radio('color', 'stream', 'По стриму'),
     radio('color', 'status', 'По статусу'),
@@ -310,7 +311,7 @@ export function Timeline(props) {
   return ready ? html`<${TimelineBody} ...${props} />` : html`<div class=${'tl tl--loading' + (props.embedded ? ' tl--embedded' : '')} aria-busy="true"></div>`;
 }
 
-function TimelineBody({ tasks, allTasks = null, embedded = false }) {
+function TimelineBody({ tasks, allTasks = null, embedded = false, lock = {} }) {
   const dicts = useDicts();
   const today = useToday();
   const [p, setPrefs] = useGanttPrefs();
@@ -344,7 +345,8 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
   const tl = useMemo(() => buildTimeline({ from: range.from, to: range.to, scale, today, pxPerDay: ppd }),
     [range.from, range.to, scale, today, ppd]);
 
-  const group = p.group;
+  // a locked field (a person page: owner) is one value for every row — grouping by it would be one group
+  const group = p.group === 'owner' && lock && lock.owner != null ? 'none' : p.group;
   const collapsed = (group !== 'none' && p.collapsed[group]) || [];
   const collapsedKey = collapsed.join('\u0001');
   const lookup = allTasks || tasks;

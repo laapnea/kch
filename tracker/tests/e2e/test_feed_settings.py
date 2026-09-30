@@ -176,7 +176,7 @@ def test_feed_describes_every_kind_of_event(server, user):
     # the per-task echoes of the rename are folded into it
     assert page.locator('.feed-item .feed-change[data-field="stream"]').count() == 0
 
-    era = page.locator('.feed-item[data-event-type="dict.changed"]', has_text="эпоху")
+    era = page.locator('.feed-item[data-event-type="dict.changed"]', has_text="эру")
     assert era.locator(".feed-verb .emoji").inner_text() == "🕊️"
     assert "1989" in era.inner_text()
 
@@ -199,6 +199,35 @@ def test_feed_describes_every_kind_of_event(server, user):
     assert f"task={t['id']}" in page.url
     snap(page, "feed-desktop-peek")
     assert no_horizontal_scroll(page)
+
+
+def test_unread_badge_counts_a_rename_once_and_settings_section_breadcrumbs(server, user):
+    aida = user("Аида")
+    page = open_app(aida, "#/settings/appearance")
+    page.locator(".settings").wait_for(timeout=10000)
+    crumbs = page.locator(".topbar .breadcrumbs .crumb-label")
+    wait_js(page, "() => document.querySelector('.topbar .breadcrumbs').textContent.includes('Оформление')")
+    assert crumbs.all_inner_texts() == ["КЧ Трекер", "Настройки", "Оформление"]
+    assert page.locator('.topbar .breadcrumbs [aria-current="page"]').inner_text().strip() == "Оформление"
+    go(page, "#/settings/dicts")
+    wait_js(page, "() => document.querySelector('.topbar .breadcrumbs').textContent.includes('Свойства и справочники')")
+    page.locator('.settings-nav [data-section-link="data"]').click()
+    wait_js(page, "() => document.querySelector('.topbar .breadcrumbs').textContent.includes('Данные')")
+
+    seq = server.api("Аида").seq()
+    wait_js(page, "(s) => (JSON.parse(localStorage.getItem('kch_ui') || '{}').lastVisitSeq || 0) >= s", arg=seq)
+    n = server.api("Андрей")
+    stream = next(t["stream"] for t in n.tasks() if t["stream"])
+    used = sum(1 for t in n.tasks(archived=True) if t["stream"] == stream)
+    assert used >= 2
+    n.command("dict.rename", kind="stream", old=stream, new=stream + " (новое имя)")
+    assert server.api("Аида").seq() == seq + 1 + used               # dict.renamed + one echo per task
+    wait_js(page, "() => { const b = document.querySelector('.sidebar [data-nav=\"feed\"] .sidebar-badge'); return b && b.textContent.trim() === '1'; }", timeout=10000)
+    time.sleep(1.0)
+    assert badge(page) == "1"                                     # the per-task echoes are not «unread» events
+    page.reload()                                                 # the count from api/events skips them too
+    page.wait_for_selector(".app[data-views-ready]", timeout=20000)
+    wait_js(page, "() => { const b = document.querySelector('.sidebar [data-nav=\"feed\"] .sidebar-badge'); return b && b.textContent.trim() === '1'; }", timeout=10000)
 
 
 def test_feed_live_prepend_unread_dots_and_mark_read(server, users):
@@ -224,7 +253,7 @@ def test_feed_live_prepend_unread_dots_and_mark_read(server, users):
     pa.wait_for_selector(".feed-item.is-unread", timeout=10000)
     unread = pa.locator(".feed-item.is-unread")
     assert unread.count() == 2
-    assert "эпоху" in unread.nth(0).inner_text() and "Андрей" in unread.nth(0).inner_text()
+    assert "эру" in unread.nth(0).inner_text() and "Андрей" in unread.nth(0).inner_text()
     assert "Созвонились с заказчиком" in unread.nth(1).inner_text()
     snap(pa, "feed-desktop-unread")
     # opening the feed marks it read: the badge goes away
@@ -686,3 +715,13 @@ def test_settings_logout_and_the_sso_header_mode(server_factory, user):
     assert row.locator("button").count() == 0
     assert "SSO" in row.inner_text()
     snap(page, "settings-profile-sso")
+
+    # the same server reached WITHOUT the header (login-options: cookie_login false): the login page explains
+    # SSO instead of offering the name picker (picking a name would be refused anyway)
+    anon = user(None, srv=srv)
+    lp = anon.goto("#/backlog")
+    lp.wait_for_selector(".auth-card", timeout=15000)
+    lp.wait_for_selector(".auth-card .callout", timeout=10000)
+    assert "SSO" in lp.locator(".auth-card .callout").inner_text()
+    assert lp.locator(".person-grid").count() == 0 and lp.locator(".auth-submit").count() == 0
+    assert lp.locator(".auth-retry").count() == 1

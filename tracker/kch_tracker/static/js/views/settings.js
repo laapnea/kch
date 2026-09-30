@@ -150,7 +150,7 @@ function EraPreview({ name, era }) {
     <div class="era-preview-body">
       <div class="era-preview-icon emoji" aria-hidden="true">${st.icon}</div>
       <div class="era-preview-title">${name}</div>
-      <div class="era-preview-meta">Эпоха: ${st.label}${st.year ? ` (${st.year})` : ''}${meta && meta.tagline ? ` · ${meta.tagline}` : ''}</div>
+      <div class="era-preview-meta">Эра: ${st.label}${st.year ? ` (${st.year})` : ''}${meta && meta.tagline ? ` · ${meta.tagline}` : ''}</div>
       <div class="era-preview-sample" aria-hidden="true">
         <span class=${avatarClass(st.accent) + ' avatar--lg'}>${initials(name)}</span>
         <span class="era-preview-lines"><span></span><span></span></span>
@@ -182,7 +182,7 @@ function EraGallery({ value, onPreview, onSelect }) {
     if (e.key === 'Home') { e.preventDefault(); move(0); }
     if (e.key === 'End') { e.preventDefault(); move(ERA_STYLE_LIST.length - 1); }
   };
-  return html`<div class="cover-grid era-gallery" role="radiogroup" aria-label="Эпоха моей страницы" ref=${ref} onKeyDown=${onKeyDown}
+  return html`<div class="cover-grid era-gallery" role="radiogroup" aria-label="Эра моей страницы" ref=${ref} onKeyDown=${onKeyDown}
       onPointerLeave=${() => onPreview(null)}
       onFocusOut=${(e) => { if (!ref.current || !ref.current.contains(e.relatedTarget)) onPreview(null); }}>
     ${ERA_STYLE_LIST.map((e, i) => html`<button key=${e.id} type="button" role="radio" aria-checked=${e.id === value ? 'true' : 'false'}
@@ -239,7 +239,7 @@ function ProfileSection() {
         <div class="profile-meta">${me.is_admin ? 'Администратор' : 'Участник'}${login ? html` · логин <code class="profile-login">${login}</code>` : null}${' · '}<a class="link" href=${hrefFor('person', { name: me.name })}>моя страница</a></div>
       </div>
     </div>
-    <${Row} label="Эпоха моей страницы" stack
+    <${Row} label="Эра моей страницы" stack
       desc=${html`Обложка, иконка, шрифт и цвет вашей страницы и аватара — видно всей команде. Сейчас: <span class="emoji">${st.icon}</span> ${st.label}${st.year ? ' ' + st.year : ''}.`} />
     <div class="era-picker-inline">
       <${EraPreview} name=${me.name} era=${shown} />
@@ -288,11 +288,11 @@ function AppearanceSection() {
   const st = eraStyle(me && me.era);
   return html`<${Section} id="appearance" title="Оформление">
     <${Row} label="Тема" stack
-      desc=${`«Как в системе» следует настройке устройства.${st.scheme === 'dark' ? ` Ваша эпоха ${st.label} тёмная — пока вы не выбрали тему сами, трекер тёмный.` : ' Для тёмных эпох (Reputation, Midnights) по умолчанию — тёмная.'}`}>
+      desc=${`«Как в системе» следует настройке устройства.${st.scheme === 'dark' ? ` Ваша эра ${st.label} тёмная — пока вы не выбрали тему сами, трекер тёмный.` : ' Для тёмных эр (Reputation, Midnights) по умолчанию — тёмная.'}`}>
       <${Segmented} label="Тема" options=${THEMES} value=${theme} attr="data-theme-option" onChange=${(v) => setUi({ theme: v })} />
     </${Row}>
     <${Row} label="Шрифт страниц по умолчанию" stack
-      desc="Для страниц без своего шрифта на этом устройстве. У страницы можно выбрать другой в меню «···» → «Шрифт»; эпохи со своим шрифтом (Fearless, Folklore…) его сохраняют.">
+      desc="Для страниц без своего шрифта на этом устройстве. У страницы можно выбрать другой в меню «···» → «Шрифт»; эры со своим шрифтом (Fearless, Folklore…) его сохраняют.">
       <div class="font-picker settings-fonts" role="radiogroup" aria-label="Шрифт страниц по умолчанию">
         ${FONT_CHOICES.map((o) => html`<button key=${o.id} type="button" role="radio" aria-checked=${font === o.id ? 'true' : 'false'}
           data-font-option=${o.id} class=${['font-option', o.id !== 'default' && 'font-option--' + o.id, font === o.id && 'is-active'].filter(Boolean).join(' ')}
@@ -390,7 +390,7 @@ function OptionEditor({ anchor, kind, item, count, items, flags, isMe, onClose, 
         : (inUse && draft.trim() !== item.value ? html`<div class="field-hint">Enter — переименовать во всех ${pluralize(count, ['задаче', 'задачах', 'задачах'])}</div>` : null)}
     </div>
     ${kind === 'person' ? html`<div class="option-editor-fields">
-      <label class="field"><span class="field-label">Эпоха</span>
+      <label class="field"><span class="field-label">Эра</span>
         <select class="select" data-field="era" value=${era || ''} onChange=${(e) => {
           const v = e.currentTarget.value || null;
           // my own era goes through person.prefs (optimistic: my theme / page switch at once)

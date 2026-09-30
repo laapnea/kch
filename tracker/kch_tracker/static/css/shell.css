@@ -132,7 +132,8 @@ textarea.block-text::placeholder { color: var(--text-faint); }
 .prop-value-inner { display: contents; }
 .prop-warn { font-size: var(--fs-xs); color: var(--text-muted); } /* soft warning: ⚠ in --warning, text muted */
 .prop-value .when { margin-left: 2px; }
-.prop-text { white-space: pre-wrap; }
+/* multi-line text keeps its line breaks in the peek / full-page property rows only; table cells stay one line */
+.prop-value .prop-text, .peek .prop-text { white-space: pre-wrap; }
 .prop-created .person-chip { vertical-align: middle; margin-left: 2px; }
 .history-loading, .history-empty { display: flex; align-items: center; gap: 8px; padding: 5px 2px; font-size: var(--fs-sm); font-family: var(--font-default); }
 .peek-header .avatar-stack { margin-right: 4px; }

@@ -22,7 +22,8 @@
  *       inside; a click on the empty page background closes it (Notion), clicks on other tasks switch it.
  *   TaskPage({taskId, full}) — the page content alone (e.g. to embed).
  *   usePeekList(ids)  — a view publishes the ordered ids it currently shows (filtered + sorted) so the peek's
- *                       ‹ › buttons walk that list; cleared when the view unmounts.
+ *                       ‹ › buttons walk that list; cleared when the view unmounts. ids = null → publish nothing
+ *                       (a child view that publishes its own order wins, e.g. the board on a person page).
  *   TaskListProvider({ids, children}) — the same as a wrapper component.
  */
 import { html, useState, useEffect, useRef, useLayoutEffect } from '../lib/h.js';
@@ -56,8 +57,14 @@ export function getPeekList() { return peekList.ids; }
 
 export function usePeekList(ids) {
   const token = useRef({});
-  const key = (ids || []).join('\n');
-  useEffect(() => { setPeekList(ids || [], token.current); }, [key]);
+  const off = ids === null;
+  const key = off ? null : (ids || []).join('\n');
+  useEffect(() => {
+    // null = "not mine to publish" (e.g. a page whose embedded board publishes its own order): withdraw a list
+    // this caller published before, never touch someone else's
+    if (off) { if (peekList.token === token.current) setPeekList([], null); return; }
+    setPeekList(ids || [], token.current);
+  }, [key]);
   useEffect(() => () => { if (peekList.token === token.current) setPeekList([], null); }, []);
 }
 

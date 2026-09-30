@@ -7,15 +7,18 @@
  *
  * The WHOLE page sits in a ThemeScope of the person's era (cover, page font, accent, scheme — dark eras render
  * dark): era cover («Сменить обложку» → EraPicker on MY page), era emoji icon (notion.js ERA_STYLES), title =
- * name with the era accent bar, a muted line «Эпоха: Lover (2019) · <tagline>», a callout with KPIs (Активные,
+ * name with the era accent bar, a muted line «Эра: Lover (2019) · <tagline>», a callout with KPIs (Активные,
  * В работе, Просрочено, Дедлайн ≤ 7 дн., Закрыто за неделю — stats.js semantics; «В работе» / «Просрочено»
  * filter the linked view), then the linked database «↗ Задачи · Ответственный: <name>» (owner locked, archived
  * hidden by default, filters / sort / search in the URL like the backlog) with the view tabs
  *   Таблица    — backlog.js TaskTable locked to the owner («+ Новая» creates with owner = <name>)
  *   Доска      — kanban.js `Board` embedded (scope 'person', owner locked; its «···» = boardViewMenu) when that
  *                module exports it, else a link card to #/kanban?owner=<name>
- *   Хронология — gantt.js `Timeline` embedded (its «···» = timelineMenu; «Создать» plans from today) when
+ *   Хронология — gantt.js `Timeline` embedded with lock={owner} (no «Ответственный» grouping; its «···» =
+ *                timelineMenu(…, {lock}); the database «Создать» plans from today WITH owner = <name>) when
  *                exported, else a link card to #/gantt?owner=<name>
+ * ‹ › in the side peek follow the active view: the table's order (usePeekList here), the board's / timeline's
+ * own order when embedded (usePeekList(null) here, so theirs is not overwritten).
  *   (loaded lazily; an embedded view that throws falls back to the link card instead of breaking the page)
  * The active tab is kept in the URL (?view=board|timeline).
  */
@@ -80,10 +83,10 @@ function BoardOptions({ m, lock }) {
   return html`<${MenuButton} items=${m.boardViewMenu(prefs, setPrefs, { lock })} title="Настройки представления" label="Настройки представления" />`;
 }
 
-function TimelineOptions({ m }) {
+function TimelineOptions({ m, lock }) {
   const [p] = m.useGanttPrefs();
   const mobile = useIsMobile();
-  return html`<${MenuButton} items=${m.timelineMenu(p, { mobile })} title="Настройки представления" label="Настройки представления" />`;
+  return html`<${MenuButton} items=${m.timelineMenu(p, { mobile, lock })} title="Настройки представления" label="Настройки представления" />`;
 }
 
 /** Renders `children`, or `fallback` if they throw (another view's component must not break this page). */
@@ -106,7 +109,7 @@ function LinkedView({ kind, name, tasks, all }) {
   return html`<div class="kt-embed" data-embed=${kind}><${SafeEmbed} fallback=${fallback}>
     ${kind === 'board'
       ? html`<${Comp} tasks=${tasks} scope="person" lock=${lock} defaults=${lock} />`
-      : html`<${Comp} tasks=${tasks} allTasks=${all} embedded />`}
+      : html`<${Comp} tasks=${tasks} allTasks=${all} lock=${lock} embedded />`}
   </${SafeEmbed}></div>`;
 }
 
@@ -148,11 +151,13 @@ export default function View({ route: routeProp }) {
   const fk = filtersKey(urlFilters);
   const filters = useMemo(() => ({ ...urlFilters, owner: [name] }), [fk, name]);
   const { tasks, archivedHidden, ids } = useTableData(filters, sort);
-  usePeekList(ids);
   const mine = useMemo(() => all.filter((t) => t.owner === name), [all, name]);
   const kpi = useMemo(() => personKpis(mine, dicts, today), [mine, dicts, today]);
   const q = route.query.get('view');
   const view = q === 'board' || q === 'timeline' ? q : 'table';
+  // the peek's ‹ › walk what is on screen: the table's order here; the embedded board / timeline publish their
+  // own (board columns left → right, timeline rows) — null = do not overwrite them
+  usePeekList(view === 'table' ? ids : null);
 
   if (!person) {
     return html`<div class="page"><${EmptyState} emoji="👤" title=${`Нет такого человека: ${name}`}

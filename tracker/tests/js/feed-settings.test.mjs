@@ -122,8 +122,8 @@ test('changeKind by property type', () => {
 });
 
 test('emojiParts: era emoji (VS16 / ZWJ) become their own parts', () => {
-  assert.deepEqual(emojiParts('выбрал(а) эпоху 🕊️ 1989'), [
-    { text: 'выбрал(а) эпоху ', emoji: false }, { text: '🕊️', emoji: true }, { text: ' 1989', emoji: false }]);
+  assert.deepEqual(emojiParts('выбрал(а) эру 🕊️ 1989'), [
+    { text: 'выбрал(а) эру ', emoji: false }, { text: '🕊️', emoji: true }, { text: ' 1989', emoji: false }]);
   assert.deepEqual(emojiParts('«⚙ Конфиг»').map((p) => p.emoji), [false, true, false]);
   assert.deepEqual(emojiParts('👩‍💻x'), [{ text: '👩‍💻', emoji: true }, { text: 'x', emoji: false }]);
   assert.deepEqual(emojiParts('просто текст'), [{ text: 'просто текст', emoji: false }]);

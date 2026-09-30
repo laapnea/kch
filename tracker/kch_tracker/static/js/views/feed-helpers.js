@@ -58,7 +58,7 @@ export const FEED_TYPES = Object.freeze([
   Object.freeze({ id: 'updated', label: 'Изменения задач' }),
   Object.freeze({ id: 'archived', label: 'Архив' }),
   Object.freeze({ id: 'deleted', label: 'Удаление' }),
-  Object.freeze({ id: 'dicts', label: 'Справочники и эпохи' }),
+  Object.freeze({ id: 'dicts', label: 'Справочники и эры' }),
   Object.freeze({ id: 'import', label: 'Импорт из Excel' }),
 ]);
 

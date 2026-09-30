@@ -790,7 +790,7 @@ export function Board({
   const openComposer = (lane, col, pos) => setComposer({ lane, col, pos });
   const create = (lane, col, title, pos) => {
     const data = { ...defaults, ...lock, title };
-    if (col === NONE) delete data.status; else data.status = col;
+    data.status = col === NONE ? null : col; // explicit null: the server keeps «Без статуса» (no Backlog default)
     if (laneField && lane != null) data[laneField] = fromNone(lane);
     if (pos === 'top') {
       const cell = findCell(lane, col);
@@ -798,9 +798,7 @@ export function Board({
       const r = first ? Number(first.rank) : NaN;
       if (Number.isFinite(r)) data.rank = rankBetween(null, r);
     }
-    const p = actions.createTask(data);
-    // the server defaults a new task to «Backlog»: a card created in «Без статуса» gets its status cleared
-    if (col === NONE) p.then((t) => { if (t && t.status != null) actions.updateTask(t.id, { status: null }); });
+    actions.createTask(data);
     say(`Создана задача «${title}» · ${colLabelOf(col)}`);
   };
   const onMore = (lane, col, cell) => {

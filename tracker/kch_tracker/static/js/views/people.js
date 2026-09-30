@@ -57,7 +57,7 @@ export default function View() {
   const myEra = me ? me.era : null;
   const cards = useMemo(() => peopleCards(tasks, dicts, today, meName, myEra), [tasks, dicts, today, meName, myEra]);
   return html`<${Page} icon="👥" title="Люди" full
-    description="Личные страницы — это та же база задач, отфильтрованная по ответственному. У каждого своя эпоха: обложка, иконка и шрифт.">
+    description="Личные страницы — это та же база задач, отфильтрованная по ответственному. У каждого своя эра: обложка, иконка и шрифт.">
     <div class="db kt-people">
       <div class="db-head">
         <div class="view-tabs" role="tablist" aria-label="Представления">

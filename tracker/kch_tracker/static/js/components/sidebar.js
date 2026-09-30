@@ -36,6 +36,9 @@ function loadTree() {
 const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
 export const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl+';
 
+/** The per-task echoes of a dict.renamed (task.updated without cmd_id) — the feed shows them as ONE item. */
+const isRenameEcho = (e) => !!e && e.type === 'task.updated' && e.cmd_id == null;
+
 export function useUnreadCount() {
   const me = useMe();
   const ui = useUi();
@@ -52,11 +55,11 @@ export function useUnreadCount() {
     if (startSeq > since) {
       actions.getEvents({ since, limit: 200 }).then((r) => {
         if (!alive) return;
-        const evs = ((r && r.events) || []).filter((e) => e.seq > since && e.seq <= startSeq && e.actor !== meName);
+        const evs = ((r && r.events) || []).filter((e) => e.seq > since && e.seq <= startSeq && e.actor !== meName && !isRenameEcho(e));
         setBase(evs.length);
       }, () => { /* offline: count live events only */ });
     }
-    const off = onTx((ev) => { if (ev.seq > startSeq && ev.seq > since && ev.actor !== meName) setLive((n) => n + 1); });
+    const off = onTx((ev) => { if (ev.seq > startSeq && ev.seq > since && ev.actor !== meName && !isRenameEcho(ev)) setLive((n) => n + 1); });
     return () => { alive = false; off(); };
   }, [since, meName]);
   return base + live;

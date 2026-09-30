@@ -179,7 +179,9 @@ def _task_create(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
     if "title" not in data:
         errors["title"] = "Название задачи обязательно"
     values = db.dict_value_sets(conn)
-    if fields.get("status") is None and "Backlog" in values.get("status", ()):
+    # «Backlog» is the default only when the client did not choose: an explicit `"status": null` (a card
+    # created in the board's «Без статуса» column) stays without a status.
+    if "status" not in data and "Backlog" in values.get("status", ()):
         fields["status"] = "Backlog"
     try:
         domain.check_dict_values(fields, values)

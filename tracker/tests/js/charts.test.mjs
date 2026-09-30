@@ -12,7 +12,7 @@ import {
   statsScope, scopeTasks, tableHref, statusGroups, statCards, qualityRows,
 } from '../../kch_tracker/static/js/views/stats.js';
 import { computeStats } from '../../kch_tracker/static/js/core/stats.js';
-import { NONE, paramsToFilters, contrastRatio, emptyFilters } from '../../kch_tracker/static/js/core/model.js';
+import { NONE, paramsToFilters, contrastRatio, emptyFilters, applyFilters } from '../../kch_tracker/static/js/core/model.js';
 
 const STATIC = fileURLToPath(new URL('../../kch_tracker/static/', import.meta.url));
 const read = (rel) => readFileSync(STATIC + rel, 'utf8');
@@ -245,6 +245,10 @@ test('statCards: numbers are computeStats numbers; links reproduce them in the t
   assert.deepEqual(f(by.inProgress.href).status, ['In Progress']);
   assert.equal(f(by.overdue.href).overdue, true);
   assert.match(by.dueWeek.href, /sort=deadline/);
+  assert.equal(f(by.dueWeek.href).dueWeek, true, 'the card links to the exact «Дедлайн ≤ 7 дн.» filter');
+  assert.deepEqual(f(by.dueWeek.href).status, []);
+  assert.equal(applyFilters(TASKS, f(by.dueWeek.href), DICTS, TODAY).length, by.dueWeek.value, 'the link reproduces the number');
+  assert.equal(new URLSearchParams(by.closedThisWeek.href.split('?')[1]).get('sort'), '-closed_at');
   assert.equal(f(by.closedThisWeek.href).archived, 'show');
   assert.deepEqual(f(by.closedThisWeek.href).status, ['Done', 'Cancelled']);
   // nothing to report → friendly sub lines

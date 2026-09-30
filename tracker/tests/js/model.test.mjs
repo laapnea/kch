@@ -344,15 +344,38 @@ test('applyFilters: overdue and quality filters', () => {
   assert.deepEqual(ids({ quality: 'deadline_before_end' }), []);
   assert.deepEqual(ids({ quality: 'bogus' }), ['T-1', 'T-2', 'T-3', 'T-10']);
   assert.equal(M.activeFilterCount({ stream: ['a'], q: 'x', archived: 'show', overdue: true, quality: 'no_dates' }), 5);
+  assert.equal(M.activeFilterCount({ dueWeek: true }), 1);
   assert.equal(M.activeFilterCount({}), 0);
+});
+
+test('applyFilters: dueWeek = open tasks with today ≤ deadline ≤ today+7 (the «Дедлайн ≤ 7 дн.» stats card)', () => {
+  const list = [
+    task({ id: 'T-1', num: 1, rank: 1, status: 'In Progress', deadline: '2026-09-30' }), // today
+    task({ id: 'T-2', num: 2, rank: 2, status: 'Backlog', deadline: '2026-10-07' }), // +7
+    task({ id: 'T-3', num: 3, rank: 3, status: 'Backlog', deadline: '2026-10-08' }), // +8
+    task({ id: 'T-4', num: 4, rank: 4, status: 'Backlog', deadline: '2026-09-29' }), // overdue
+    task({ id: 'T-5', num: 5, rank: 5, status: 'Done', deadline: '2026-10-01' }), // final
+    task({ id: 'T-6', num: 6, rank: 6, status: null, deadline: '2026-10-02' }), // no status still counts
+    task({ id: 'T-7', num: 7, rank: 7, status: 'Backlog', deadline: '2026-10-01', archived: true }),
+    task({ id: 'T-8', num: 8, rank: 8, status: 'Backlog', deadline: null }),
+  ];
+  const ids = (f) => M.applyFilters(list, f, DICTS, '2026-09-30').map((t) => t.id);
+  assert.deepEqual(ids({ dueWeek: true }), ['T-1', 'T-2', 'T-6']);
+  assert.deepEqual(ids({ dueWeek: '1' }), ['T-1', 'T-2', 'T-6']);
+  assert.deepEqual(ids({ dueWeek: true, archived: 'show' }), ['T-1', 'T-2', 'T-6']); // archived is never «due»
+  assert.deepEqual(ids({ dueWeek: true, overdue: true }), []);
+  assert.deepEqual(ids({ dueWeek: false }).length, 7);
+  assert.equal(M.normalizeFilters({ dueWeek: 'yes' }).dueWeek, false);
+  assert.equal(M.emptyFilters().dueWeek, false);
 });
 
 test('filtersToParams / paramsToFilters round-trip', () => {
   const f = {
     stream: ['Альфа', 'Бета, с запятой', '__none__'], owner: ['Аня'], status: [], type: [], priority: [],
-    q: 'отчёт', archived: 'only', overdue: true, quality: 'no_dates',
+    q: 'отчёт', archived: 'only', overdue: true, dueWeek: true, quality: 'no_dates',
   };
   const p = M.filtersToParams(f);
+  assert.equal(p.get('dueWeek'), '1');
   assert.equal(p.get('owner'), 'Аня');
   assert.equal(p.get('archived'), 'only');
   assert.equal(p.get('overdue'), '1');
@@ -362,6 +385,8 @@ test('filtersToParams / paramsToFilters round-trip', () => {
   assert.deepEqual(M.paramsToFilters('?' + p.toString()), f);
   assert.deepEqual(M.paramsToFilters({ status: 'Done,Review', overdue: 'true' }).status, ['Done', 'Review']);
   assert.equal(M.paramsToFilters({ overdue: 'true' }).overdue, true);
+  assert.equal(M.paramsToFilters('dueWeek=1').dueWeek, true);
+  assert.equal(M.filtersToParams({ dueWeek: false }).has('dueWeek'), false);
   assert.deepEqual(M.paramsToFilters(new URLSearchParams('')), M.emptyFilters());
   assert.equal(M.filtersToParams(M.emptyFilters()).toString(), '');
   assert.deepEqual(M.paramsToFilters(new URLSearchParams('archived=weird&quality=x&task=T-1')), M.emptyFilters());

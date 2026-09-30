@@ -60,6 +60,19 @@ async def test_create_defaults(proc, settings):
     assert t3["rank"] == 0.5 and t3["closed_at"] is not None and t3["status"] == "Done"
 
 
+async def test_create_explicit_null_status_is_kept(proc):
+    """«Backlog» is only the default for a MISSING status: the board's «Без статуса» column creates with
+    an explicit null (or "", normalized to null) and the task must stay without a status."""
+    t = await create(proc, title="Без статуса", status=None)
+    assert t["status"] is None and t["closed_at"] is None
+    t2 = await create(proc, title="Пустая строка", status="")
+    assert t2["status"] is None
+    t3 = await create(proc, title="Без ключа")
+    assert t3["status"] == "Backlog"
+    r = await proc.submit(new_cmd("task.create", data={"title": "Снова", "status": None}), "Аида", False)
+    assert r["event"]["payload"]["task"]["status"] is None
+
+
 async def test_create_validation(proc):
     e = await expect_error(proc.submit(new_cmd("task.create", data={"stream": "КЧ ММ"}), "Аида", True), 422, "validation")
     assert "title" in e.details

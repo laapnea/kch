@@ -13,4 +13,9 @@
       if (m) m.setAttribute('content', t === 'dark' ? '#191919' : '#FFFFFF');
     }
   } catch (e) { /* storage blocked: follow the OS until main.js runs */ }
+  try {
+    // «Настройки → Оформление → Шрифт страниц по умолчанию» (views/settings.js), before the first paint
+    var f = window.localStorage.getItem('kch_default_page_font');
+    if (f === 'serif' || f === 'mono') document.documentElement.style.setProperty('--page-font', 'var(--font-' + f + ')');
+  } catch (e) { /* ignore */ }
 }());

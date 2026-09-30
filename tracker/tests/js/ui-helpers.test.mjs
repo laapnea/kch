@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   taskIcon, fieldIcon, whenClass, jiraLabel, splitDeps, defaultsFromFilters, filterPills, breadcrumbsFor,
-  searchTasks, highlightParts, pushRecent, placePopover, lastUpdatedTs, conflictSummary, presenceTip, timeHM, atText,
+  searchTasks, highlightParts, pushRecent, placePopover, lastUpdatedTs, conflictSummary, visibleConflicts, conflictAuthor, presenceTip, timeHM, atText,
   shortTime, relativeUpdated, parseSort, formatSort, mostUsedValue, parseDateInput, monthGrid, viewHref,
   dateInputText, PAGES, DB_VIEWS, FILTER_PROPS,
 } from '../../kch_tracker/static/js/components/ui-helpers.js';
@@ -75,7 +75,12 @@ test('filterPills: RU pill texts, locked keys skipped, «Пусто» labels', (
     ['quality', 'Качество', 'Без статуса'],
   ]);
   assert.deepEqual(filterPills(emptyFilters()), []);
-  assert.equal(FILTER_PROPS.map((p) => p.key).join(','), 'status,stream,owner,type,priority,archived,overdue,quality');
+  assert.equal(FILTER_PROPS.map((p) => p.key).join(','), 'status,stream,owner,type,priority,archived,overdue,dueWeek,quality');
+  assert.deepEqual(filterPills({ ...emptyFilters(), dueWeek: true }).map((p) => [p.key, p.label]), [['dueWeek', 'Дедлайн ≤ 7 дн.']]);
+  const dw = FILTER_PROPS.find((p) => p.key === 'dueWeek');
+  assert.equal(dw.type, 'bool');
+  assert.equal(dw.toggleLabel, 'Только с дедлайном ≤ 7 дн.');
+  assert.equal(FILTER_PROPS.find((p) => p.key === 'overdue').toggleLabel, 'Только просроченные');
 });
 
 test('breadcrumbsFor: database views, person pages, settings, full-page tasks', () => {
@@ -198,6 +203,48 @@ test('presenceTip and conflictSummary (RU copy of the ConflictDialog)', () => {
     () => 'Прогресс', null, now);
   assert.equal(old.text, 'Пока вы редактировали, поле «Прогресс» уже изменили. Последним задачу менял(а) Юля, 11 авг в 17:25.');
   assert.equal(atText(new Date(2026, 8, 29, 9, 5).toISOString(), now), 'вчера в 09:05');
+});
+
+test('conflictSummary: per-field authors (field_by / field_at) and the «Порядок» row of a board drag', () => {
+  const now = new Date(2026, 8, 30, 18, 0).getTime();
+  const at = new Date(2026, 8, 30, 12, 3).toISOString();
+  const lbl = (f) => ({ status: 'Статус', deadline: 'Дедлайн', rank: 'Порядок' }[f] || f);
+  // the task's last editor (by) is Юля, but the status itself was set by Андрей → the exact author wins
+  const one = conflictSummary({ taskId: 'T-12', conflicts: [
+    { field: 'status', yours: 'Review', theirs: 'In Progress', by: 'Юля', at, field_by: 'Андрей', field_at: at }] }, lbl, null, now);
+  assert.equal(one.text, 'Пока вы редактировали, поле «Статус» изменил(а) Андрей, сегодня в 12:03.');
+  assert.equal(one.by, 'Андрей');
+  assert.deepEqual(one.rows.map((r) => [r.c.field, r.by, r.at, r.exact]), [['status', 'Андрей', 'сегодня в 12:03', true]]);
+  // several fields, one author → «эти поля изменил(а) …» with the latest time
+  const later = new Date(2026, 8, 30, 12, 40).toISOString();
+  const same = conflictSummary({ taskId: 'T-12', conflicts: [
+    { field: 'status', yours: 'Review', theirs: 'Blocked', field_by: 'Андрей', field_at: at },
+    { field: 'deadline', yours: null, theirs: '2026-10-03', field_by: 'Андрей', field_at: later }] }, lbl, null, now);
+  assert.equal(same.text, 'Пока вы редактировали, эти поля изменил(а) Андрей, сегодня в 12:40.');
+  // several authors → each field names its own
+  const yesterday = new Date(2026, 8, 29, 9, 5).toISOString();
+  const many = conflictSummary({ taskId: 'T-12', conflicts: [
+    { field: 'status', yours: 'Review', theirs: 'Blocked', by: 'Юля', at: yesterday, field_by: 'Андрей', field_at: at },
+    { field: 'deadline', yours: null, theirs: '2026-10-03', by: 'Юля', at: yesterday, field_by: 'Юля', field_at: yesterday }] }, lbl, null, now);
+  assert.equal(many.text, 'Пока вы редактировали, эти поля уже изменили: «Статус» — Андрей, сегодня в 12:03; «Дедлайн» — Юля, вчера в 09:05.');
+  assert.equal(many.by, 'Андрей, Юля');
+  // a field author the server could not name (import / creation without an actor) → the old, careful wording
+  const unknown = conflictSummary({ taskId: 'T-3', conflicts: [
+    { field: 'status', yours: 'Review', theirs: 'Blocked', by: 'Юля', at, field_by: null, field_at: at }] }, lbl, null, now);
+  assert.equal(unknown.text, 'Пока вы редактировали, поле «Статус» уже изменили. Последним задачу менял(а) Юля, сегодня в 12:03.');
+  // a drag conflicts on status AND rank: the rank row is hidden, the sentence talks about «Статус» only
+  const drag = conflictSummary({ taskId: 'T-7', conflicts: [
+    { field: 'status', yours: 'Blocked', theirs: 'Review', field_by: 'Аида', field_at: at },
+    { field: 'rank', yours: 3.5, theirs: 7, field_by: 'Юля', field_at: yesterday }] }, lbl, null, now);
+  assert.deepEqual(drag.rows.map((r) => r.c.field), ['status']);
+  assert.equal(drag.text, 'Пока вы редактировали, поле «Статус» изменил(а) Аида, сегодня в 12:03.');
+  // … but a rank-only conflict is still shown
+  const onlyRank = conflictSummary({ taskId: 'T-7', conflicts: [{ field: 'rank', yours: 3.5, theirs: 7, by: 'Юля', at }] }, lbl, null, now);
+  assert.deepEqual(onlyRank.rows.map((r) => r.c.field), ['rank']);
+  assert.equal(onlyRank.text, 'Пока вы редактировали, поле «Порядок» уже изменили. Последним задачу менял(а) Юля, сегодня в 12:03.');
+  assert.deepEqual(visibleConflicts([{ field: 'rank' }, { field: 'owner' }]).map((c) => c.field), ['owner']);
+  assert.deepEqual(visibleConflicts(null), []);
+  assert.deepEqual(conflictAuthor({ by: 'Юля', at }), { by: 'Юля', at, exact: false });
   assert.equal(atText(new Date(2025, 0, 2, 9, 5).toISOString(), now), '2 янв 2025 в 09:05');
   assert.equal(atText(null), '');
 });
@@ -206,6 +253,9 @@ test('sort param, most used value, dates for the date editor', () => {
   assert.deepEqual(parseSort('-deadline'), { key: 'deadline', dir: 'desc' });
   assert.deepEqual(parseSort('status'), { key: 'status', dir: 'asc' });
   assert.equal(parseSort('drop table'), null);
+  assert.deepEqual(parseSort('-closed_at'), { key: 'closed_at', dir: 'desc' }); // «Закрыто за неделю»
+  assert.deepEqual(parseSort('-updated_at'), { key: 'updated_at', dir: 'desc' });
+  assert.equal(parseSort('closed_by'), null);
   assert.equal(parseSort(null), null);
   assert.equal(formatSort({ key: 'deadline', dir: 'desc' }), '-deadline');
   assert.equal(formatSort({ key: 'rank', dir: 'asc' }), null);

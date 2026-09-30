@@ -3,9 +3,11 @@
  *
  *   import { ConflictDialog } from '../components/conflict-dialog.js';
  *   ConflictDialog()   App renders it once. Shows store.conflicts[0] (with «1 из N» when several):
- *     title «Задачу T-12 уже изменили», text «Пока вы редактировали, поле «Статус» уже изменили. Последним
- *     задачу менял(а) Андрей, сегодня в 12:03.» (ui-helpers.conflictSummary), a table Поле / Ваше значение /
- *     Сейчас (values as tags / avatars / dates), buttons «Перезаписать моим» (re-sends yours with force) and
+ *     title «Задачу T-12 уже изменили», text «Пока вы редактировали, поле «Статус» изменил(а) Андрей, сегодня
+ *     в 12:03.» (ui-helpers.conflictSummary: the server's per-field author field_by/field_at; without it «… уже
+ *     изменили. Последним задачу менял(а) …»), a table Поле / Ваше значение / Сейчас (values as tags / avatars /
+ *     dates; with several authors each «Сейчас» cell names its own; the «Порядок» row of a board drag is hidden
+ *     when a real field conflicts too), buttons «Перезаписать моим» (re-sends yours with force) and
  *     the primary «Оставить их» (drops yours; also Esc and the default focus). Uses actions.resolveConflict.
  */
 import { html } from '../lib/h.js';
@@ -39,6 +41,7 @@ export function ConflictDialog() {
   const entry = conflicts[0];
   if (!entry) return null;
   const sum = conflictSummary(entry, fieldLabel, plainValue);
+  const manyAuthors = new Set(sum.rows.map((r) => r.by)).size > 1;
   const keepTheirs = () => actions.resolveConflict(entry.id, 'theirs');
   const keepMine = () => actions.resolveConflict(entry.id, 'mine');
   // the recommended (safe) choice is the filled primary button AND the default focus / Esc
@@ -49,10 +52,11 @@ export function ConflictDialog() {
     <p>${sum.text}</p>
     <div class="conflict" role="table" aria-label="Конфликтующие поля">
       <div class="conflict-row conflict-row--head" role="row"><span role="columnheader">Поле</span><span role="columnheader">Ваше значение</span><span role="columnheader">Сейчас</span></div>
-      ${entry.conflicts.map((c) => html`<div key=${c.field} class="conflict-row" role="row">
+      ${sum.rows.map(({ c, by, at, exact }) => html`<div key=${c.field} class="conflict-row" role="row" data-field=${c.field}>
         <span class="conflict-field" role="cell">${fieldLabel(c.field)}</span>
         <span role="cell"><${Value} field=${c.field} value=${c.yours} /></span>
-        <span role="cell"><${Value} field=${c.field} value=${c.theirs} /></span>
+        <span role="cell"><${Value} field=${c.field} value=${c.theirs} />${exact && manyAuthors && by
+          ? html`<span class="conflict-theirs-by">${by}${at ? ', ' + at : ''}</span>` : null}</span>
       </div>`)}
     </div>
   </${Modal}>`;

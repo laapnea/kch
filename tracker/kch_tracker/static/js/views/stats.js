@@ -151,12 +151,12 @@ export function statCards(stats, { scope, dicts, today, live = [] }) {
     {
       key: 'dueWeek', color: 'orange', label: 'Дедлайн ≤ 7 дн.', value: k.dueWeek,
       sub: dw ? `ближайший: ${whenText(dw.deadline, today)}` : 'на неделе дедлайнов нет',
-      href: tableHref(scope, { status: g.open }, 'deadline'),
+      href: tableHref(scope, { dueWeek: true }, 'deadline'),
     },
     {
       key: 'closedThisWeek', color: 'green', label: 'Закрыто за неделю', value: k.closedThisWeek,
       sub: `с ${weekStartText(today)} · создано ${k.createdThisWeek}`,
-      href: tableHref(withArch, { status: g.final }, '-updated_at'),
+      href: tableHref(withArch, { status: g.final }, '-closed_at'),
     },
   ];
 }

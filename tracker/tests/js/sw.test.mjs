@@ -369,6 +369,40 @@ test('the REAL static tree: every module reachable from the shell is precached',
   }
 });
 
+test('the REAL static tree: every lazily loaded view stylesheet and view helper module is precached', async () => {
+  // css/views/*.css are loaded with ensureCss() (not an import) → they must be in the SHELL list
+  const viewCss = readdirSync(join(STATIC, 'css', 'views')).filter((n) => n.endsWith('.css')).map((n) => 'css/views/' + n);
+  const helpers = readdirSync(join(STATIC, 'js', 'views')).filter((n) => /-helpers\.js$|^charts\.js$/.test(n)).map((n) => 'js/views/' + n);
+  assert.ok(viewCss.length >= 7, 'view stylesheets found: ' + viewCss.join(', '));
+  assert.ok(helpers.length >= 4, 'helper modules found: ' + helpers.join(', '));
+  for (const p of viewCss.concat(helpers)) assert.ok(SRC.includes(`'${p}'`), `sw.js SHELL lists ${p}`);
+  // … and every other stylesheet the app references with ensureCss('…') too
+  const listJs = (dir) => readdirSync(dir).flatMap((n) => {
+    const p = join(dir, n);
+    return statSync(p).isDirectory() ? listJs(p) : (n.endsWith('.js') ? [p] : []);
+  });
+  const ensured = new Set();
+  for (const f of listJs(join(STATIC, 'js'))) {
+    for (const m of readFileSync(f, 'utf8').matchAll(/ensureCss\(\s*['"]([^'"]+\.css)['"]\s*\)/g)) ensured.add(m[1]);
+  }
+  assert.ok(ensured.size >= 7);
+  for (const p of ensured) {
+    assert.ok(existsSync(join(STATIC, ...p.split('/'))), 'ensureCss target exists: ' + p);
+    assert.ok(SRC.includes(`'${p}'`), `sw.js SHELL lists the ensureCss() target ${p}`);
+  }
+  const { handlers, caches } = load({
+    fetchImpl: (url) => {
+      const rel = url.startsWith(SCOPE) ? url.slice(SCOPE.length).split('?')[0] : null;
+      const file = rel === '' ? join(STATIC, 'index.html') : rel !== null ? join(STATIC, ...rel.split('/')) : null;
+      if (file && existsSync(file) && statSync(file).isFile()) return new Response(readFileSync(file), { status: 200 });
+      return new Response('nf', { status: 404 });
+    },
+  });
+  await lifecycle(handlers, 'install');
+  const cached = new Set([...shellStore(caches).keys()].map((k) => k.slice(SCOPE.length)));
+  for (const p of viewCss.concat(helpers, [...ensured])) assert.ok(cached.has(p), 'precached: ' + p);
+});
+
 test('offline navigation without any cache → friendly 503 page', async () => {
   const { handlers } = load({ fetchImpl: () => { throw new TypeError('offline'); } });
   const nav = fetchEvent(SCOPE, { mode: 'navigate', accept: 'text/html' });
