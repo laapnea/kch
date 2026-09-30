@@ -12,7 +12,8 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
+from collections.abc import Iterator
 
 from . import domain
 
@@ -42,6 +43,7 @@ CREATE TABLE IF NOT EXISTS events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, actor TEXT, type TEXT NOT NULL,
   entity_id TEXT, version INTEGER, payload TEXT NOT NULL, cmd_id TEXT UNIQUE, result TEXT);
 CREATE INDEX IF NOT EXISTS events_entity ON events(entity_id, seq);
+CREATE INDEX IF NOT EXISTS tasks_rank ON tasks(rank);
 """
 
 # Future migrations: MIGRATIONS[n] upgrades schema n -> n+1.
@@ -161,7 +163,7 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
 # ─── row converters ──────────────────────────────────────────────────────────
 
 def task_from_row(row: sqlite3.Row | tuple) -> dict:
-    t = dict(zip(TASK_COLUMNS, tuple(row)))
+    t = dict(zip(TASK_COLUMNS, tuple(row), strict=True))
     t["archived"] = bool(t["archived"])
     t["rank"] = float(t["rank"])
     return t
@@ -342,7 +344,8 @@ def backup(db_path: str | Path, dest_dir: str | Path, *, keep: int = 30) -> Path
         dst.close()
         src.close()
     if keep and keep > 0:
-        backups = sorted(dest_dir.glob("tracker-*.sqlite3"), key=lambda p: p.name, reverse=True)
+        backups = sorted(dest_dir.glob("tracker-*.sqlite3"),
+                         key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
         for old in backups[keep:]:
             try:
                 old.unlink()

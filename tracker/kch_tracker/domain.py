@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import date, datetime, timezone
-from typing import Any, Mapping
+from datetime import date, datetime, UTC
+from typing import Any
+from collections.abc import Mapping
 
 # ─── dictionaries ────────────────────────────────────────────────────────────
 
@@ -163,10 +164,10 @@ def era_for_person(item: Mapping | None, name: str | None) -> str:
 
 def now_iso(dt: datetime | None = None) -> str:
     """UTC ISO-8601 with milliseconds and 'Z'."""
-    dt = dt or datetime.now(timezone.utc)
+    dt = dt or datetime.now(UTC)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    dt = dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    dt = dt.astimezone(UTC)
     return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
 
 
@@ -176,8 +177,8 @@ def parse_iso_ts(value: str) -> datetime:
         s = s[:-1] + "+00:00"
     dt = datetime.fromisoformat(s)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def task_num_from_id(task_id: str | None) -> int | None:
@@ -314,8 +315,8 @@ def normalize_field(field: str, value: Any, *, strict: bool = True) -> Any:
     return value
 
 
-def normalize_fields(data: Mapping[str, Any]) -> dict[str, Any]:
-    """Strictly normalize a {field: value} mapping; collects all errors."""
+def normalize_fields_partial(data: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Strictly normalize a {field: value} mapping -> (valid values, errors)."""
     out: dict[str, Any] = {}
     errors: dict[str, str] = {}
     for field, value in data.items():
@@ -326,6 +327,12 @@ def normalize_fields(data: Mapping[str, Any]) -> dict[str, Any]:
             out[field] = normalize_field(field, value)
         except ValidationError as e:
             errors.update(e.details)
+    return out, errors
+
+
+def normalize_fields(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Strictly normalize a {field: value} mapping; collects all errors."""
+    out, errors = normalize_fields_partial(data)
     if errors:
         raise ValidationError(errors)
     return out

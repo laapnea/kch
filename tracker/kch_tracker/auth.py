@@ -1,0 +1,198 @@
+"""Authentication (SPEC §6).
+
+- Cookie `kch_session` = base64url("name|issued_epoch") + "." + hex(HMAC-SHA256)
+  (stdlib hmac/hashlib, constant-time comparison), HttpOnly, SameSite=Lax,
+  Secure per settings / request scheme (X-Forwarded-Proto via uvicorn
+  proxy_headers), 180 days.
+- Optional shared team password; wrong password → 401 after ~0.5 s.
+- Optional trusted SSO header (TRACKER_AUTH_HEADER): when present it wins;
+  matched against person extra.login or the person value; unknown → 403.
+- Admins: TRACKER_ADMINS; empty → everyone is admin.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import hmac
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from starlette.requests import Request
+
+from . import db, domain
+from .config import Settings
+from .processor import CommandError
+
+COOKIE_NAME = "kch_session"
+COOKIE_MAX_AGE = 180 * 24 * 3600
+FAILED_LOGIN_DELAY = 0.5
+_CLOCK_SKEW = 300
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64d(text: str) -> bytes:
+    pad = "=" * (-len(text) % 4)
+    return base64.urlsafe_b64decode(text + pad)
+
+
+def _mac(secret: str, payload: bytes) -> str:
+    return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def sign_session(secret: str, name: str, issued: int | None = None) -> str:
+    issued = int(time.time()) if issued is None else int(issued)
+    payload = f"{name}|{issued}".encode()
+    return f"{_b64e(payload)}.{_mac(secret, payload)}"
+
+
+def verify_session(secret: str, token: str | None, *, max_age: int = COOKIE_MAX_AGE,
+                   now: float | None = None) -> str | None:
+    """Return the session name if the token is authentic and fresh, else None."""
+    if not token or "." not in token or len(token) > 4096:
+        return None
+    body, _, mac = token.rpartition(".")
+    try:
+        payload = _b64d(body)
+    except (binascii.Error, ValueError):
+        return None
+    if not hmac.compare_digest(_mac(secret, payload), mac):
+        return None
+    try:
+        name, _, issued_s = payload.decode("utf-8").rpartition("|")
+        issued = int(issued_s)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    now = time.time() if now is None else now
+    if not name or issued > now + _CLOCK_SKEW or now - issued > max_age:
+        return None
+    return name
+
+
+def passwords_equal(given: Any, expected: str) -> bool:
+    if not isinstance(given, str):
+        given = ""
+    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+
+
+@dataclass(frozen=True)
+class Identity:
+    name: str
+    is_admin: bool
+    era: str
+
+    def to_json(self) -> dict:
+        return {"name": self.name, "is_admin": self.is_admin, "era": self.era}
+
+
+class PeopleCache:
+    """In-memory copy of the `person` dictionary.
+
+    Invalidated by hub events (dict.* for kind person, import.done) so auth
+    checks never hit SQLite on the hot path.
+    """
+
+    def __init__(self, db_path: Path):
+        self.db_path = db_path
+        self._items: dict[str, dict] | None = None
+
+    def invalidate(self) -> None:
+        self._items = None
+
+    def on_event(self, event: dict) -> None:
+        typ = event.get("type", "")
+        if typ == "import.done" or (typ.startswith("dict.")
+                                    and (event.get("payload") or {}).get("kind") == "person"):
+            self.invalidate()
+
+    def items(self) -> dict[str, dict]:
+        if self._items is None:
+            with db.read_conn(self.db_path) as conn:
+                self._items = {it["value"]: it for it in db.list_dict_kind(conn, "person")}
+        return self._items
+
+    def active(self) -> list[dict]:
+        return [it for it in self.items().values() if it["active"]]
+
+    def get_active(self, name: str) -> dict | None:
+        it = self.items().get(name)
+        return it if it and it["active"] else None
+
+
+class Auth:
+    def __init__(self, settings: Settings, people: PeopleCache):
+        self.settings = settings
+        self.people = people
+
+    # ── helpers ────────────────────────────────────────────────────────────
+    def is_admin(self, name: str) -> bool:
+        return not self.settings.admins or name in self.settings.admins
+
+    def identity(self, item: dict) -> Identity:
+        name = item["value"]
+        return Identity(name=name, is_admin=self.is_admin(name), era=domain.era_for_person(item, name))
+
+    def match_header(self, value: str) -> dict | None:
+        v = value.strip()
+        if not v:
+            return None
+        items = self.people.items()
+        low = v.lower()
+        for it in items.values():  # extra.login first (exact, case-insensitive)
+            login = (it.get("extra") or {}).get("login")
+            if isinstance(login, str) and login.strip().lower() == low:
+                return it
+        return items.get(v)
+
+    def login_options(self) -> dict:
+        return {
+            "people": [{"value": it["value"], "color": it["color"],
+                        "era": domain.era_for_person(it, it["value"])} for it in self.people.active()],
+            "password_required": bool(self.settings.password),
+            "auth_header": bool(self.settings.auth_header),
+        }
+
+    def check_password(self, given: Any) -> bool:
+        if not self.settings.password:
+            return True
+        return passwords_equal(given, self.settings.password)
+
+    def cookie_secure(self, request: Request) -> bool:
+        if self.settings.cookie_secure is not None:
+            return self.settings.cookie_secure
+        return request.url.scheme == "https"
+
+    def session_token(self, name: str) -> str:
+        return sign_session(self.settings.secret, name)
+
+    # ── request identity ───────────────────────────────────────────────────
+    def resolve(self, request: Request) -> Identity:
+        header = self.settings.auth_header
+        if header:
+            value = request.headers.get(header)
+            if value is not None:
+                # ASGI headers are latin-1 decoded; proxies send UTF-8 (Cyrillic names)
+                try:
+                    value = value.encode("latin-1").decode("utf-8")
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    pass
+            if value is not None and value.strip():
+                item = self.match_header(value)
+                if item is None or not item["active"]:
+                    raise CommandError(403, "forbidden",
+                                       "Пользователь из SSO не найден среди активных исполнителей",
+                                       {"login": value.strip()[:100]})
+                return self.identity(item)
+        name = verify_session(self.settings.secret, request.cookies.get(COOKIE_NAME))
+        if name is None:
+            raise CommandError(401, "unauthenticated", "Нужно войти")
+        item = self.people.get_active(name)
+        if item is None:
+            raise CommandError(401, "unauthenticated", "Пользователь не найден или неактивен — войдите заново")
+        return self.identity(item)

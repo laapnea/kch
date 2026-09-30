@@ -1,0 +1,563 @@
+"""FastAPI application factory + routes (SPEC §5–§7)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import signal
+import threading
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from collections.abc import Callable
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import FileResponse
+
+from . import __version__, db, domain
+from .auth import COOKIE_MAX_AGE, COOKIE_NAME, FAILED_LOGIN_DELAY, Auth, Identity, PeopleCache
+from .config import Settings, load_settings
+from .hub import CLOSE, PRESENCE, RESYNC, TX, Hub
+from .processor import CommandError, EventProcessor, malformed
+
+log = logging.getLogger("kch_tracker.api")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+SSE_PING_INTERVAL = 20.0
+SSE_RETRY_MS = 3000
+REPLAY_LIMIT = 5000
+REPLAY_CHUNK = 1000
+EVENTS_PAGE_MAX = 1000
+HISTORY_LIMIT = 500
+JSON_BODY_MAX = 1_000_000
+XLSX_BODY_MAX = 30 * 1024 * 1024
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+       "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
+       "form-action 'self'")
+SECURITY_HEADERS = [
+    (b"content-security-policy", CSP.encode()),
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"same-origin"),
+]
+
+MEDIA_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json",
+    ".webmanifest": "application/manifest+json",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".txt": "text/plain; charset=utf-8",
+    ".woff2": "font/woff2",
+}
+
+PLACEHOLDER_HTML = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>КЧ Трекер</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem">
+<h1>КЧ Трекер</h1><p>Сервер работает, но фронтенд (static/index.html) не найден.</p>
+<p>API: <a href="api/health">api/health</a></p></body></html>"""
+
+
+# ─── middleware ──────────────────────────────────────────────────────────────
+
+class SecurityHeadersMiddleware:
+    """Pure ASGI (streaming-safe): adds CSP & co to every HTTP response,
+    and `Cache-Control: no-store` to api/* responses that set none."""
+
+    def __init__(self, app: Any):
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        is_api = scope.get("path", "").startswith("/api/")
+
+        async def send_wrapper(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                present = {k.lower() for k, _ in headers}
+                for k, v in SECURITY_HEADERS:
+                    if k not in present:
+                        headers.append((k, v))
+                if is_api and b"cache-control" not in present:
+                    headers.append((b"cache-control", b"no-store"))
+                message = dict(message, headers=headers)
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+# ─── helpers ─────────────────────────────────────────────────────────────────
+
+def error_response(err: CommandError) -> JSONResponse:
+    return JSONResponse(err.body(), status_code=err.status)
+
+
+def _media_type(request: Request) -> str:
+    return request.headers.get("content-type", "").split(";")[0].strip().lower()
+
+
+async def read_body(request: Request, limit: int) -> bytes:
+    """Read the request body, refusing (413) anything over `limit` bytes
+    without buffering it first."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > limit:
+                raise CommandError(413, "too_large", "Слишком большой запрос")
+        except ValueError:
+            raise malformed("Некорректный Content-Length") from None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise CommandError(413, "too_large", "Слишком большой запрос")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def json_body(request: Request, *, allow_empty: bool = False) -> Any:
+    """POST body: Content-Type must be application/json (CSRF defense —
+    cross-site forms cannot send it without a CORS preflight)."""
+    if _media_type(request) != "application/json":
+        raise CommandError(415, "unsupported_media_type", "Нужен Content-Type: application/json")
+    body = await read_body(request, JSON_BODY_MAX)
+    if not body.strip():
+        if allow_empty:
+            return None
+        raise malformed("Пустое тело запроса")
+    try:
+        return json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        raise malformed("Некорректный JSON") from None
+
+
+def _parse_int(value: str | None, name: str, *, default: int | None = None,
+               minimum: int = 0) -> int | None:
+    if value is None or value == "":
+        return default
+    try:
+        n = int(value)
+    except ValueError:
+        raise malformed(f"Параметр {name} должен быть целым числом") from None
+    if n < minimum:
+        raise malformed(f"Параметр {name} должен быть ≥ {minimum}")
+    return n
+
+
+def build_xlsx(xlsx_io: Any, tasks: list[dict], dicts: dict, *, today: Any, include_archived: bool,
+               tz: str) -> bytes:
+    """xlsx_io.build_workbook per SPEC §8; passes `tz` only if the function takes it."""
+    import inspect
+
+    kwargs: dict[str, Any] = {"today": today, "include_archived": include_archived}
+    try:
+        if "tz" in inspect.signature(xlsx_io.build_workbook).parameters:
+            kwargs["tz"] = tz
+    except (TypeError, ValueError):  # pragma: no cover
+        pass
+    return xlsx_io.build_workbook(tasks, dicts, **kwargs)
+
+
+def _sse(event: str | None = None, data: str | None = None, id: int | None = None) -> str:
+    parts = []
+    if id is not None:
+        parts.append(f"id: {id}")
+    if event is not None:
+        parts.append(f"event: {event}")
+    parts.append(f"data: {data if data is not None else '{}'}")
+    return "\n".join(parts) + "\n\n"
+
+
+def _install_signal_hook(on_signal: Callable[[], None]) -> Callable[[], None]:
+    """Chain SIGINT/SIGTERM so open SSE streams end immediately on shutdown.
+
+    uvicorn closes the lifespan only AFTER all connections are finished, so
+    without this, open EventSource streams would hold shutdown until
+    timeout_graceful_shutdown. We wrap uvicorn's handler (installed before
+    lifespan startup): first wake all SSE generators, then delegate.
+    Only possible in the main thread; elsewhere it's a no-op.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    loop = asyncio.get_running_loop()
+    installed: dict[int, Any] = {}
+
+    def make_handler(prev: Any) -> Callable:
+        def handler(signum: int, frame: Any) -> None:
+            if callable(prev):
+                loop.call_soon_threadsafe(on_signal)
+                prev(signum, frame)
+            elif prev == signal.SIG_DFL:
+                loop.call_soon_threadsafe(on_signal)
+                signal.signal(signum, signal.SIG_DFL)
+                loop.call_soon_threadsafe(signal.raise_signal, signum)
+            # SIG_IGN / unknown: keep ignoring
+        return handler
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            prev = signal.getsignal(sig)
+            h = make_handler(prev)
+            signal.signal(sig, h)
+            installed[sig] = (prev, h)
+        except (ValueError, OSError):  # pragma: no cover
+            pass
+
+    def restore() -> None:
+        for sig, (prev, h) in installed.items():
+            try:
+                if signal.getsignal(sig) is h:
+                    signal.signal(sig, prev)
+            except (ValueError, OSError, TypeError):  # pragma: no cover
+                pass
+
+    return restore
+
+
+# ─── app factory ─────────────────────────────────────────────────────────────
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or load_settings()
+    hub = Hub()
+    processor = EventProcessor(settings, hub)
+    people = PeopleCache(settings.db_path)
+    auth = Auth(settings, people)
+    hub.add_listener(people.on_event)
+
+    def begin_shutdown() -> None:
+        hub.close()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        await asyncio.to_thread(db.init_db, settings.db_path)
+        if settings.demo:
+            from . import demo
+            await asyncio.to_thread(demo.seed_if_empty, settings.db_path, tz=settings.tz)
+        people.invalidate()
+        app.state.loop = asyncio.get_running_loop()
+        await hub.start()
+        await processor.start()
+        restore = _install_signal_hook(begin_shutdown)
+        log.info("КЧ Трекер %s: db=%s", __version__, settings.db_path)
+        try:
+            yield
+        finally:
+            restore()
+            hub.close()
+            await processor.stop()
+
+    app = FastAPI(title="КЧ Трекер", version=__version__, lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.settings = settings
+    app.state.hub = hub
+    app.state.processor = processor
+    app.state.auth = auth
+    app.state.begin_shutdown = begin_shutdown
+    app.add_middleware(SecurityHeadersMiddleware)
+
+    @app.exception_handler(CommandError)
+    async def _command_error(request: Request, exc: CommandError) -> JSONResponse:
+        return error_response(exc)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
+        return JSONResponse({"ok": False, "error": code, "message": str(exc.detail), "details": {}},
+                            status_code=exc.status_code, headers=getattr(exc, "headers", None))
+
+    def user(request: Request) -> Identity:
+        return auth.resolve(request)
+
+    def require_admin(ident: Identity) -> None:
+        if not ident.is_admin:
+            raise CommandError(403, "forbidden", "Действие доступно только администраторам")
+
+    def db_path() -> Path:
+        return settings.db_path
+
+    # ── public ─────────────────────────────────────────────────────────────
+    @app.get("/api/health")
+    async def health() -> JSONResponse:
+        def read() -> int:
+            with db.read_conn(db_path()) as conn:
+                return db.max_seq(conn)
+        seq = await asyncio.to_thread(read)
+        return JSONResponse({"ok": True, "seq": seq, "queue": processor.queue_size,
+                             "subscribers": hub.subscriber_count, "version": __version__})
+
+    @app.get("/api/login-options")
+    async def login_options() -> JSONResponse:
+        return JSONResponse(auth.login_options())
+
+    @app.post("/api/login")
+    async def login(request: Request) -> JSONResponse:
+        body = await json_body(request)
+        if not isinstance(body, dict):
+            raise malformed("Ожидается объект {name, password}")
+        name = body.get("name")
+        item = people.get_active(name.strip()) if isinstance(name, str) else None
+        if item is None or not auth.check_password(body.get("password")):
+            await asyncio.sleep(FAILED_LOGIN_DELAY)
+            if item is None:
+                raise CommandError(401, "unauthenticated", "Такого участника нет или он неактивен")
+            raise CommandError(401, "bad_password", "Неверный пароль")
+        ident = auth.identity(item)
+        resp = JSONResponse({"ok": True, "me": ident.to_json()})
+        resp.set_cookie(COOKIE_NAME, auth.session_token(ident.name), max_age=COOKIE_MAX_AGE,
+                        httponly=True, samesite="lax", secure=auth.cookie_secure(request), path="/")
+        return resp
+
+    @app.post("/api/logout")
+    async def logout(request: Request) -> JSONResponse:
+        await json_body(request, allow_empty=True)  # same CSRF rule as every POST
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(COOKIE_NAME, path="/", httponly=True, samesite="lax",
+                           secure=auth.cookie_secure(request))
+        return resp
+
+    # ── authenticated ──────────────────────────────────────────────────────
+    @app.get("/api/me")
+    async def me(request: Request) -> JSONResponse:
+        return JSONResponse(user(request).to_json())
+
+    @app.get("/api/bootstrap")
+    async def bootstrap(request: Request) -> JSONResponse:
+        ident = user(request)
+        tasks, dicts, seq = await asyncio.to_thread(db.snapshot, db_path())
+        return JSONResponse({"me": ident.to_json(), "dicts": dicts, "tasks": tasks, "seq": seq,
+                             "server_time": domain.now_iso(), "version": __version__,
+                             "admins_all": not settings.admins})
+
+    @app.post("/api/commands")
+    async def commands(request: Request) -> JSONResponse:
+        ident = user(request)
+        cmd = await json_body(request)
+        resp = await processor.submit(cmd, ident.name, ident.is_admin)
+        return JSONResponse(resp)
+
+    @app.get("/api/events")
+    async def events(request: Request) -> JSONResponse:
+        user(request)
+        q = request.query_params
+        limit = min(_parse_int(q.get("limit"), "limit", default=500, minimum=1), EVENTS_PAGE_MAX)
+        if "before" in q:
+            before = _parse_int(q.get("before"), "before", default=None, minimum=0) or None
+
+            def read_back() -> tuple[list, int]:
+                with db.read_tx(db_path()) as conn:
+                    return db.events_before(conn, before, limit), db.max_seq(conn)
+            evs, mx = await asyncio.to_thread(read_back)
+            return JSONResponse({"events": evs, "seq": mx, "resync": False})
+        since = _parse_int(q.get("since"), "since", default=0, minimum=0)
+
+        def read_fwd() -> tuple[list, int, bool]:
+            with db.read_tx(db_path()) as conn:
+                mx = db.max_seq(conn)
+                if since > mx or mx - since > REPLAY_LIMIT:
+                    return [], mx, True
+                return db.events_since(conn, since, limit), mx, False
+        evs, mx, resync = await asyncio.to_thread(read_fwd)
+        return JSONResponse({"events": evs, "seq": mx, "resync": resync})
+
+    @app.get("/api/stream")
+    async def stream(request: Request) -> StreamingResponse:
+        ident = user(request)
+        raw = request.headers.get("last-event-id")
+        if raw is None or not raw.strip():
+            raw = request.query_params.get("since")
+        try:
+            since = int(raw) if raw not in (None, "") else None
+        except ValueError:
+            since = None
+        if since is not None and since < 0:
+            since = None
+        cid = request.query_params.get("client_id") or ""
+        cid = cid if 0 < len(cid) <= 64 and cid.isprintable() else uuid.uuid4().hex
+        return StreamingResponse(
+            _sse_stream(ident.name, cid, since),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    async def _sse_stream(name: str, client_id: str, since: int | None):
+        sub = hub.subscribe(name, client_id)  # FIRST — nothing published from now on is missed
+        try:
+            def read_max() -> int:
+                with db.read_conn(db_path()) as conn:
+                    return db.max_seq(conn)
+            current = await asyncio.to_thread(read_max)
+            yield (f"retry: {SSE_RETRY_MS}\n" + _sse("hello", db.dumps(
+                {"seq": current, "server_time": domain.now_iso(), "client_id": client_id})))
+            last_presence = hub.presence_json
+            yield _sse("presence", last_presence)
+            last = current if since is None else since
+            if since is not None:
+                if since > current or current - since > REPLAY_LIMIT:
+                    yield _sse("resync", "{}")
+                    return
+                # replay from the DB (may overlap with live queue — deduped by seq)
+                while not sub.dropped:
+                    def read_chunk(after: int = last) -> list[dict]:
+                        with db.read_conn(db_path()) as conn:
+                            return db.events_since(conn, after, REPLAY_CHUNK)
+                    chunk = await asyncio.to_thread(read_chunk)
+                    for ev in chunk:
+                        yield _sse("tx", db.dumps(ev), id=ev["seq"])
+                        last = ev["seq"]
+                    if len(chunk) < REPLAY_CHUNK:
+                        break
+            while True:
+                try:
+                    kind, seq, data = await asyncio.wait_for(sub.queue.get(), timeout=SSE_PING_INTERVAL)
+                except TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+                if kind == TX:
+                    if seq is not None and seq <= last:
+                        continue
+                    yield _sse("tx", data, id=seq)
+                    last = seq
+                elif kind == PRESENCE:
+                    if data != last_presence:  # our own subscribe broadcast is already sent
+                        last_presence = data
+                        yield _sse("presence", data)
+                elif kind == RESYNC:
+                    yield _sse("resync", "{}")
+                    return
+                elif kind == CLOSE:
+                    return
+        finally:
+            hub.unsubscribe(sub)
+
+    @app.post("/api/presence")
+    async def presence(request: Request) -> JSONResponse:
+        ident = user(request)
+        body = await json_body(request)
+        if not isinstance(body, dict):
+            raise malformed("Ожидается объект {client_id, viewing}")
+        cid = body.get("client_id")
+        viewing = body.get("viewing")
+        if not isinstance(cid, str) or not cid or len(cid) > 64:
+            raise malformed("client_id обязателен (до 64 символов)")
+        if viewing is not None and (not isinstance(viewing, str) or len(viewing) > 64):
+            raise malformed("viewing — id задачи или null")
+        if body.get("leave") is True:
+            hub.leave(ident.name, cid)
+        else:
+            hub.heartbeat(ident.name, cid, viewing or None)
+        return JSONResponse({"ok": True, "presence": hub.presence()})
+
+    @app.get("/api/tasks/{task_id}/history")
+    async def history(task_id: str, request: Request) -> JSONResponse:
+        user(request)
+
+        def read() -> tuple[list, bool]:
+            with db.read_tx(db_path()) as conn:
+                return db.task_history(conn, task_id, HISTORY_LIMIT), db.get_task(conn, task_id) is not None
+        evs, exists = await asyncio.to_thread(read)
+        if not evs and not exists:
+            raise CommandError(404, "not_found", "Задача не найдена", {"task_id": task_id})
+        return JSONResponse({"events": evs})
+
+    @app.get("/api/export.xlsx")
+    async def export_xlsx(request: Request) -> Response:
+        user(request)
+        include_archived = request.query_params.get("archived", "1").lower() not in ("0", "false", "no")
+        from . import xlsx_io  # lazy: optional heavy dependency, written separately
+
+        today = datetime.now(ZoneInfo(settings.tz)).date()
+
+        def build() -> bytes:
+            tasks, dicts, _ = db.snapshot(db_path())
+            return build_xlsx(xlsx_io, tasks, dicts, today=today, include_archived=include_archived,
+                              tz=settings.tz)
+        data = await asyncio.to_thread(build)
+        return Response(data, media_type=XLSX_MIME, headers={
+            "Content-Disposition": f'attachment; filename="kch-tracker-{today.isoformat()}.xlsx"',
+            "Cache-Control": "no-store",
+        })
+
+    @app.post("/api/admin/import")
+    async def admin_import(request: Request) -> JSONResponse:
+        ident = user(request)
+        require_admin(ident)
+        q = request.query_params
+        mode = q.get("mode", "replace")
+        if mode != "replace":
+            raise malformed("Поддерживается только mode=replace")
+        if _media_type(request) != XLSX_MIME:
+            raise CommandError(415, "unsupported_media_type", f"Нужен Content-Type: {XLSX_MIME}")
+        body = await read_body(request, XLSX_BODY_MAX)
+        if not body:
+            raise malformed("Пустой файл")
+        from . import xlsx_io
+
+        try:
+            parsed = await asyncio.to_thread(xlsx_io.parse_workbook, body, tz=settings.tz)
+        except Exception as e:
+            log.warning("xlsx import failed: %r", e)
+            raise CommandError(422, "bad_xlsx", "Не удалось прочитать файл Excel",
+                               {"error": str(e)[:500]}) from None
+        warnings = list(getattr(parsed, "warnings", []) or [])
+        drift = list(getattr(parsed, "drift", []) or [])
+        if q.get("dry_run") in ("1", "true"):
+            return JSONResponse({"ok": True, "dry_run": True,
+                                 "summary": getattr(parsed, "summary", {}) or {},
+                                 "warnings": warnings, "drift": drift})
+        resp = await processor.submit_internal("import.replace", parsed, ident.name)
+        return JSONResponse({"ok": True, "summary": resp.get("summary", {}),
+                             "warnings": warnings + list(resp.get("warnings", [])),
+                             "drift": drift, "seq": resp.get("seq")})
+
+    # ── static frontend ────────────────────────────────────────────────────
+    static_root = STATIC_DIR
+
+    @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    async def static(path: str, request: Request) -> Response:
+        if path == "api" or path.startswith("api/"):
+            raise CommandError(404, "not_found", "Нет такого метода API")
+        rel = path or "index.html"
+        parts = [p for p in rel.split("/") if p]
+        if not parts or any(p.startswith(".") or "\\" in p or "\x00" in p for p in parts):
+            raise StarletteHTTPException(404, "Not Found")
+        try:
+            target = (static_root / "/".join(parts)).resolve()
+            target.relative_to(static_root.resolve())
+            is_file = target.is_file()
+        except (ValueError, OSError):
+            raise StarletteHTTPException(404, "Not Found") from None
+        if not is_file:
+            if rel == "index.html":
+                return HTMLResponse(PLACEHOLDER_HTML, headers={"Cache-Control": "no-cache"})
+            raise StarletteHTTPException(404, "Not Found")
+        if parts[0] in ("vendor", "icons"):
+            cache = "public, max-age=604800"
+        else:
+            cache = "no-cache"  # index.html, sw.js, *.js, *.css and the rest: always revalidate
+        st = target.stat()
+        etag = '"' + hashlib.md5(f"{st.st_mtime_ns}-{st.st_size}".encode(), usedforsecurity=False).hexdigest() + '"'
+        headers = {"Cache-Control": cache, "ETag": etag}
+        inm = request.headers.get("if-none-match")
+        if inm and etag in [t.strip() for t in inm.split(",")]:
+            return Response(status_code=304, headers=headers)
+        media = MEDIA_TYPES.get(target.suffix.lower())
+        return FileResponse(target, media_type=media, headers=headers, stat_result=st)
+
+    return app

@@ -35,8 +35,9 @@ import logging
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, time as dtime, timezone
-from typing import Any, Callable, Mapping
+from datetime import datetime, time as dtime
+from typing import Any
+from collections.abc import Callable, Mapping
 from zoneinfo import ZoneInfo
 
 from . import db, domain
@@ -137,16 +138,18 @@ def _task_create(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> t
         raise malformed("data должен быть объектом с полями задачи")
     if data.get("rank", 0) is None:  # "no rank" on create = append to the end
         data = {k: v for k, v in data.items() if k != "rank"}
+    fields, errors = domain.normalize_fields_partial(data)
+    if "title" not in data:
+        errors["title"] = "Название задачи обязательно"
+    values = db.dict_value_sets(conn)
+    if fields.get("status") is None and "Backlog" in values.get("status", ()):
+        fields["status"] = "Backlog"
     try:
-        fields = domain.normalize_fields(data)
-        if fields.get("title") is None:
-            raise ValidationError({"title": "Название задачи обязательно"})
-        values = db.dict_value_sets(conn)
-        if fields.get("status") is None and "Backlog" in values.get("status", ()):
-            fields["status"] = "Backlog"
         domain.check_dict_values(fields, values)
     except ValidationError as e:
-        raise validation(e.details) from None
+        errors.update(e.details)
+    if errors:
+        raise validation(errors)
 
     if fields.get("rank") is None:
         mx = conn.execute("SELECT COALESCE(MAX(rank), 0) FROM tasks").fetchone()[0]
@@ -199,9 +202,6 @@ def _task_update(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> t
             continue
         expected[fname] = (domain.normalize_field(fname, ch["from"], strict=False)
                            if "from" in ch else _MISSING)
-    if errors:
-        raise validation(errors)
-
     task = db.get_task(conn, task_id)
     if task is None:
         raise not_found("Задача не найдена", task_id=task_id)
@@ -212,7 +212,9 @@ def _task_update(conn: sqlite3.Connection, cmd: dict, actor: str, now: str) -> t
         try:
             domain.check_dict_values(to_check, db.dict_value_sets(conn))
         except ValidationError as e:
-            raise validation(e.details) from None
+            errors.update(e.details)
+    if errors:
+        raise validation(errors)
 
     applied: dict[str, list] = {}
     conflicts: list[dict] = []
@@ -676,6 +678,21 @@ class EventProcessor:
         self._conn = await loop.run_in_executor(self._executor, db.connect, self.settings.db_path)
         self._stopping = False
         self._worker = asyncio.create_task(self._work(), name="kch-processor")
+        self._worker.add_done_callback(self._worker_done)
+
+    def _worker_done(self, task: asyncio.Task) -> None:
+        if task.cancelled() or task.exception() is not None:
+            # never leave callers hanging: refuse new commands, fail queued ones
+            log.error("command worker stopped unexpectedly: %r",
+                      None if task.cancelled() else task.exception())
+            self._stopping = True
+            while True:
+                try:
+                    item = self._queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if item is not _STOP and item.fut is not None and not item.fut.done():
+                    item.fut.set_exception(CommandError(503, "unavailable", "Обработчик команд остановлен"))
 
     async def stop(self) -> None:
         """Stop accepting commands, drain everything already queued, close."""
@@ -717,6 +734,8 @@ class EventProcessor:
         if self._stopping or self._worker is None:
             raise CommandError(503, "unavailable", "Сервер перезапускается, повторите через минуту")
         item.fut = asyncio.get_running_loop().create_future()
+        # if the caller is gone (cancelled), nobody reads the result: mark it retrieved
+        item.fut.add_done_callback(lambda f: f.cancelled() or f.exception())
         try:
             self._queue.put_nowait(item)
         except asyncio.QueueFull:
@@ -746,7 +765,7 @@ class EventProcessor:
                     outcomes = [(False, err, [])] * len(items)
                     if isinstance(exc, asyncio.CancelledError):
                         raise
-                for item, (ok, value, events) in zip(items, outcomes):
+                for item, (ok, value, events) in zip(items, outcomes, strict=True):
                     if ok:
                         for ev in events:
                             try:

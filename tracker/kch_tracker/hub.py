@@ -17,7 +17,8 @@ import itertools
 import logging
 import time
 import uuid
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from .db import dumps
 
@@ -51,7 +52,7 @@ class Hub:
     def __init__(self, *, queue_size: int = SUBSCRIBER_QUEUE_SIZE,
                  presence_ttl: float = PRESENCE_TTL,
                  sweep_interval: float = PRESENCE_SWEEP_INTERVAL):
-        self.queue_size = queue_size
+        self.queue_size = max(2, queue_size)  # room for [resync, close] after a drain
         self.presence_ttl = presence_ttl
         self.sweep_interval = sweep_interval
         self._subs: dict[int, Subscriber] = {}

@@ -6,7 +6,8 @@ import os
 import secrets
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
+from collections.abc import Iterable
 
 SECRET_FILE = "secret.key"
 DB_FILE = "tracker.sqlite3"
