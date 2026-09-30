@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 import pytest
 
-from .helpers import DESKTOP, MOBILE, js_function, no_horizontal_scroll, shot, wait_js
+from .helpers import MOBILE, js_function, no_horizontal_scroll, shot, wait_js
 
 pytestmark = pytest.mark.e2e
 
@@ -87,7 +87,7 @@ def pick_task(api, *, min_days=3, max_days=10, near=15, exclude=()):
 def show_bar(page, task_id: str, *, offset: int = 120) -> dict:
     """Scroll the timeline so the bar's start is `offset` px right of the visible grid start; return its rect."""
     page.wait_for_selector(f'.tl-row[data-task-id="{task_id}"]', state="attached", timeout=10000)
-    js(page, """([id, off]) => {
+    js(page, r"""([id, off]) => {
       const s = document.querySelector('.tl-scroll');
       const bar = document.querySelector(`.tl-bar[data-task-id="${id}"]`);
       const row = document.querySelector(`.tl-row[data-task-id="${id}"]`);
@@ -306,7 +306,7 @@ def test_keyboard_editing_navigation_and_milestones(server, user):
     page.keyboard.press("ArrowLeft")
     wait_api(api, tid, "start_date", t["start_date"])
     # ↑/↓ walk the bars in visual order, Enter opens the peek
-    order = js(page, """() => { const rows = [...document.querySelectorAll('.tl-grid .tl-row[data-task-id]')];
+    order = js(page, r"""() => { const rows = [...document.querySelectorAll('.tl-grid .tl-row[data-task-id]')];
       const y = (r) => parseFloat(/translateY\((-?[\d.]+)px\)/.exec(r.style.transform)[1]);   // target position (not mid-transition)
       rows.sort((a, b) => y(a) - y(b));
       return rows.filter((r) => r.querySelector('[data-bar]')).map((r) => r.dataset.taskId); }""")
@@ -517,8 +517,9 @@ def test_phone_layout_touch_long_press_drag_and_tap(server, user):
     wait_api(api, tid, "start_date", iso(dt.date.fromisoformat(t["start_date"]) + dt.timedelta(days=2)))
     assert js(page, "document.querySelector('.tl-scroll').scrollLeft") == sl1
     assert page.locator(".peek").count() == 0
-    # a tap opens the task (full-screen peek on phones)
-    r = bar_rect(page, tid)
+    # a tap opens the task (full-screen peek on phones); the row may have moved (rows are ordered by start)
+    time.sleep(0.4)
+    r = show_bar(page, tid, offset=40)
     page.touchscreen.tap(max(r["x"], 24) + 20, r["cy"])
     page.wait_for_selector(f'.peek[data-peek="{tid}"]', timeout=5000)
     assert no_horizontal_scroll(page)

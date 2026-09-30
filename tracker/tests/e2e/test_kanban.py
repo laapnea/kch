@@ -374,7 +374,7 @@ def test_keyboard_moves_and_card_menu(server, user):
     # Shift+F10 → card menu → «Переместить в…» → Blocked
     page.keyboard.press("Shift+F10")
     page.get_by_role("menuitem", name="Переместить в…").click()
-    page.locator(".board-card-popover .menu-search input").wait_for(timeout=3000)
+    page.locator(".board-card-popover .menu-back").wait_for(timeout=3000)
     page.get_by_role("menuitem", name="Blocked", exact=True).click()
     wait_api(api, first, "status", "Blocked")
     wait_col(page, first, "Blocked")
@@ -731,6 +731,10 @@ def test_screenshots_dark_mobile_and_era_pages(server, user):
     dest = next(c for c in js(page, "() => [...document.querySelectorAll('.board > section.board-col')].map((c) => c.dataset.col)") if c != src_col)
     mouse_drag(page, card(page, tid), col_point(page, dest), release=False)
     assert js(page, "() => document.querySelector('.kb-drag-layer').getAttribute('data-theme')") == "dark"
+    # the scope host never paints the page background over the screen (a re-themed subtree paints --bg)
+    layer = js(page, "() => { const l = document.querySelector('.kb-drag-layer'); const cs = getComputedStyle(l); return [cs.backgroundColor, l.getBoundingClientRect().width]; }")
+    assert layer == ["rgba(0, 0, 0, 0)", 0]
+    assert js(page, "() => getComputedStyle(document.querySelector('.kb-ghost')).backgroundColor") == "rgb(37, 37, 37)"   # dark card
     snap(page, "board-era-reputation-dragging")
     page.mouse.up()
     wait_api(api, tid, "status", None if dest == NONE else dest)

@@ -256,4 +256,4 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
 .board-none-label { display: inline-flex; align-items: center; height: 20px; padding: 0 2px; color: var(--text-muted); font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; }
 
 /* layout containment: moving the drop placeholder / a card relayouts its own column, not the whole board */
-.board > .board-col, .board-cell, .board-card { contain: layout style; }
+.board > .board-col, .board-cell { contain: layout style; }   /* (not the cards: a presence tooltip may overflow one) */

@@ -161,7 +161,7 @@
 .tl-mline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--tl-line); pointer-events: none; }
 .tl .tl-today { z-index: auto; }          /* under the bars (rows paint later), above the grid */
 .tl .tl-deps { overflow: visible; }
-.tl-deps .is-conflict { color: var(--warning); opacity: .8; }   /* the task starts before its dependency ends */
+.tl-deps .is-conflict { color: var(--warning); opacity: .6; }   /* the task starts before its dependency ends */
 
 /* ── rows ─────────────────────────────────────────────────────────────────── */
 .tl .tl-row {
@@ -204,8 +204,8 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  /* the part of the bar right of the visible grid start (--tl-x0 is set on the canvas while scrolling) */
-  max-width: max(0px, calc(var(--bw, 100%) - 20px - max(0px, var(--tl-x0, 0px) - var(--bx, 0px))));
+  /* the part of the bar right of the visible grid start (--tl-shift: set by gantt.js on bars scrolled past their start) */
+  max-width: max(0px, calc(var(--bw, 100%) - 20px - var(--tl-shift, 0px)));
 }
 .tl-bar-content .tl-bar-label { white-space: nowrap; }
 .tl-bar-icon { flex: none; color: var(--color-red); }

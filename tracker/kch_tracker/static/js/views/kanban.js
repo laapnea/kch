@@ -235,7 +235,7 @@ function CardMenu({ anchor, taskId, onClose, onMove }) {
     ];
   }
   return html`<${Popover} anchor=${anchor} onClose=${onClose} placement="bottom-end" className="menu board-card-popover" role="presentation">
-    <${Menu} key=${step} items=${items} header=${header} search=${step === 'move'} searchPlaceholder="Переместить в…"
+    <${Menu} key=${step} items=${items} header=${header}
       label=${step === 'move' ? 'Переместить в' : 'Действия с задачей'} onClose=${onClose} />
   </${Popover}>`;
 }
@@ -421,7 +421,10 @@ function useCardDrag(boardRef, commit) {
     window.removeEventListener('blur', s.onCancel);
     clearTimeout(s.timer);
     cancelAnimationFrame(s.raf);
-    if (s.card) s.card.classList.remove('is-lifting');
+    if (s.card) {
+      s.card.classList.remove('is-lifting');
+      try { if (s.card.hasPointerCapture && s.card.hasPointerCapture(s.pointerId)) s.card.releasePointerCapture(s.pointerId); } catch (e) { /* gone */ }
+    }
     if (s.ghost) s.ghost.layer.remove();
     document.body.classList.remove('kb-dragging');
     const b = boardRef.current;
@@ -434,13 +437,21 @@ function useCardDrag(boardRef, commit) {
     setTimeout(() => window.removeEventListener('click', kill, { capture: true }), 0);
   };
 
-  const finish = (drop) => {
+  // Esc while the button is still held: the release that follows must not click (open) the card either
+  const swallowOnRelease = () => {
+    const on = () => { swallowClick(); cleanup(); };
+    const cleanup = () => { window.removeEventListener('pointerup', on, true); clearTimeout(t); };
+    const t = setTimeout(cleanup, 10000);
+    window.addEventListener('pointerup', on, true);
+  };
+
+  const finish = (drop, { held = false } = {}) => {
     const s = st.current;
     if (!s) return;
     st.current = null;
     stopListeners(s);
     if (!s.started) return;
-    swallowClick();
+    if (held) swallowOnRelease(); else swallowClick();
     setDrag(null);
     if (drop && s.over) commitRef.current(s.id, s.over, s.base);
   };
@@ -549,7 +560,7 @@ function useCardDrag(boardRef, commit) {
     st.current = s;
   };
 
-  const cancel = () => finish(false);
+  const cancel = () => finish(false, { held: true });
   useLayer({ onEscape: cancel }, !!drag);
   useEffect(() => () => { const s = st.current; if (s) { st.current = null; stopListeners(s); } }, []);
   // a live update may re-render the board mid-drag: keep the ghost where the pointer is
@@ -638,7 +649,7 @@ export function Board({
 
   usePeekList(board.order);
 
-  const say = (text) => setAnnounce((prev) => (prev === text ? text + '​' : text));
+  const say = (text) => setAnnounce((prev) => (prev === text ? text + '\u200b' : text)); // same text → re-announce
   const keepFocus = (id) => { focusAfter.current = { id, until: Date.now() + 1500 }; };
 
   const findCell = (lane, col) => {

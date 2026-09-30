@@ -164,7 +164,7 @@ const LeftGroupRow = memo(function LeftGroupRow({ row, group }) {
 const LeftRow = memo(function LeftRow({ row, index }) {
   const t = row.task;
   return html`<div class=${'tl-left-row' + (t.archived ? ' is-archived' : '') + (t._pending ? ' is-pending' : '')}
-      style=${`transform:translateY(${row.y}px)`} data-task-id=${t.id} role="row" aria-rowindex=${index + 1}>
+      style=${`transform:translateY(${row.y}px)`} data-task-id=${t.id} data-index=${index + 1}>
     <${EditableCell} as="div" task=${t} field="title" class="tl-lc tl-lc--title" />
     <${EditableCell} as="div" task=${t} field="owner" class="tl-lc tl-lc--owner" />
     <${EditableCell} as="div" task=${t} field="status" class="tl-lc tl-lc--status" />
@@ -202,7 +202,7 @@ const GridRow = memo(function GridRow({ row, color, drag, ghostIso, tl, today, d
     const inside = H.labelFits(title, bar.w) || bar.w >= 160;
     const cls = ['tl-bar', 'tl-bar--' + color, bar.clippedLeft && 'is-clipped-l', bar.clippedRight && 'is-clipped-r',
       bar.invalid && 'is-invalid', bar.w < 24 && 'is-tiny', ...state].filter(Boolean).join(' ');
-    body = html`<div key="b" class=${cls} style=${`left:${bar.x}px;width:${bar.w}px;--bx:${bar.x}px;--bw:${bar.w}px`} data-bar="" data-task-id=${task.id}
+    body = html`<div key="b" class=${cls} style=${`left:${bar.x}px;width:${bar.w}px;--bw:${bar.w}px`} data-bar="" data-task-id=${task.id}
         role="button" tabindex="0" aria-label=${label} aria-keyshortcuts="Enter ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight">
       <span class="tl-bar-handle tl-bar-handle--start" aria-hidden="true"></span>
       <span class="tl-bar-content">
@@ -379,6 +379,22 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
   live.current = { tl, rows, rowsById, ppd, range, tasks, today, scale, p, showTable, setPrefs };
 
   // ── measuring & scrolling ──
+  // Bars scrolled past their start keep the (sticky) title in the visible part: only the few bars that straddle
+  // the visible start get --tl-shift (a canvas-wide custom property restyled every node on each frame: 150 ms).
+  const x0Ref = useRef(0);
+  const applyShifts = () => {
+    const cv = canvasRef.current;
+    if (!cv) return;
+    const x0 = x0Ref.current;
+    for (const b of cv.querySelectorAll('.tl-bar')) {
+      const bx = parseFloat(b.style.left) || 0, bw = parseFloat(b.style.width) || 0;
+      const shift = x0 > bx && x0 < bx + bw ? Math.round(x0 - bx) : 0;
+      const cur = b.style.getPropertyValue('--tl-shift');
+      if (shift) { if (cur !== shift + 'px') b.style.setProperty('--tl-shift', shift + 'px'); } else if (cur) b.style.removeProperty('--tl-shift');
+    }
+  };
+  useLayoutEffect(applyShifts);   // a re-render rewrites the bar's style attribute
+
   const measure = () => {
     const el = scrollRef.current;
     const cv = canvasRef.current;
@@ -448,8 +464,8 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
     const q = Math.floor(m.scrollTop / WIN_STEP) * WIN_STEP;
     setWin((w) => (w.top === q && w.h === m.clientH ? w : { top: q, h: m.clientH }));
     const { x0, x1 } = H.visibleGrid(m);
-    // bars scrolled past their start keep the title visible: CSS limits the sticky title to the visible part
-    if (canvasRef.current) canvasRef.current.style.setProperty('--tl-x0', Math.round(x0) + 'px');
+    x0Ref.current = x0;
+    applyShifts();
     const t = H.visibleTitle(L.tl, x0, x1);
     setTitle((cur) => (cur === t ? cur : t));
     const iso = xToDate(L.tl, Math.max(0, x0));
@@ -835,11 +851,11 @@ function TimelineBody({ tasks, allTasks = null, embedded = false }) {
         onPointerOver=${onPointerOver} onPointerOut=${onPointerOut} onFocusIn=${onFocusIn} onFocusOut=${onFocusOut}
         onContextMenu=${onContextMenu}>
         <div class="tl-inner">
-          ${tableOn ? html`<div class="tl-left-table" ref=${leftRef} role="table" aria-label="Задачи хронологии" aria-rowcount=${rows.length}>
-            <div class="tl-left-head" role="row">
-              <span class="tl-lh tl-lh--title" role="columnheader"><${UiIcon} name="title" size=${16} />Задача</span>
-              <span class="tl-lh tl-lh--owner" role="columnheader"><${UiIcon} name="user" size=${16} />Ответственный</span>
-              <span class="tl-lh tl-lh--status" role="columnheader"><${UiIcon} name="status" size=${16} />Статус</span>
+          ${tableOn ? html`<div class="tl-left-table" ref=${leftRef} role="group" aria-label="Таблица задач: задача, ответственный, статус">
+            <div class="tl-left-head" aria-hidden="true">
+              <span class="tl-lh tl-lh--title"><${UiIcon} name="title" size=${16} />Задача</span>
+              <span class="tl-lh tl-lh--owner"><${UiIcon} name="user" size=${16} />Ответственный</span>
+              <span class="tl-lh tl-lh--status"><${UiIcon} name="status" size=${16} />Статус</span>
             </div>
             <div class="tl-left-body" style=${`height:${gridH}px`}>
               ${ordered.map((r) => (r.type === 'group'
