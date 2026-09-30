@@ -49,9 +49,10 @@ COPY . .
 
 RUN --mount=type=secret,id=pip_cert \
     set -eu; \
-    for v in PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_TRUSTED_HOST; do \
-      eval "val=\${$v:-}"; [ -n "$val" ] || unset "$v"; \
-    done; \
+    # пустой build-arg (docker compose передаёт "") = не задан: иначе pip получит пустой URL
+    [ -n "${PIP_INDEX_URL:-}" ] || unset PIP_INDEX_URL; \
+    [ -n "${PIP_EXTRA_INDEX_URL:-}" ] || unset PIP_EXTRA_INDEX_URL; \
+    [ -n "${PIP_TRUSTED_HOST:-}" ] || unset PIP_TRUSTED_HOST; \
     if [ -s /run/secrets/pip_cert ]; then export PIP_CERT=/run/secrets/pip_cert; fi; \
     if ls wheels/*.whl >/dev/null 2>&1; then \
       echo "pip: офлайн-установка из wheels/ (--no-index)"; \
