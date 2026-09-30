@@ -1,0 +1,81 @@
+# КЧ Трекер — docker compose для внутреннего сервера.
+#
+# Первый запуск (из каталога tracker/):
+#   cp .env.example .env && nano .env          # пароль команды, админы
+#   sudo mkdir -p data backups && sudo chown 10001:10001 data backups
+#   docker compose up -d --build
+#   docker compose logs -f                      # «КЧ Трекер 1.0.0: db=/data/tracker.sqlite3»
+#   curl -s http://127.0.0.1:8080/api/health
+#
+# Перенос данных из Google-таблицы (сервер остановлен!):
+#   docker compose stop
+#   docker compose run --rm -v /path/to/Backlog.xlsx:/import.xlsx:ro kch-tracker \
+#     python -m kch_tracker import-xlsx /import.xlsx --replace
+#   docker compose start
+#   (или через интерфейс: ⚙ Настройки → Импорт — сервер останавливать не нужно)
+#
+# Бэкап вручную (можно при работающем сервере):
+#   docker compose exec -T kch-tracker python -m kch_tracker backup /backups --keep 30
+# Ночной бэкап — см. deploy/backup.cron (или раскомментируйте сервис backup ниже).
+
+name: kch-tracker
+
+services:
+  kch-tracker:
+    image: kch-tracker:1.0.0
+    build:
+      context: .
+      # Корпоративное зеркало PyPI (значения берутся из окружения или файла .env):
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-}
+        PIP_EXTRA_INDEX_URL: ${PIP_EXTRA_INDEX_URL:-}
+        PIP_TRUSTED_HOST: ${PIP_TRUSTED_HOST:-}
+      # Сертификат внутреннего УЦ для pip (если зеркало/прокси подписаны им):
+      # secrets: [pip_cert]
+    container_name: kch-tracker
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Только localhost: снаружи трекер открывает nginx с HTTPS (deploy/nginx.conf).
+      # Открыть напрямую без nginx (только в доверенной сети, без HTTPS PWA на
+      # телефоне не установится): "8080:8080" или "0.0.0.0:8080:8080".
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/data          # база tracker.sqlite3 (+ -wal/-shm) и secret.key
+      - ./backups:/backups    # бэкапы: python -m kch_tracker backup /backups
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,urllib.request as u; r=u.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('TRACKER_PORT','8080'), timeout=4); sys.exit(0 if r.status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    # SIGTERM → uvicorn закрывает SSE-потоки и дописывает очередь команд (~1 с).
+    stop_grace_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Ночной бэкап без cron на хосте (раскомментируйте). Использует тот же образ,
+  # читает базу через общий том; хранит 30 последних копий.
+  # backup:
+  #   image: kch-tracker:1.0.0
+  #   restart: unless-stopped
+  #   env_file: .env
+  #   volumes:
+  #     - ./data:/data
+  #     - ./backups:/backups
+  #   entrypoint: ["/bin/sh", "-c"]
+  #   command:
+  #     - |
+  #       while :; do
+  #         python -m kch_tracker backup /backups --keep 30 || echo "backup failed" >&2
+  #         sleep 86400
+  #       done
+  #   healthcheck:
+  #     disable: true
+
+# secrets:
+#   pip_cert:
+#     file: /etc/pki/corp-root-ca.pem

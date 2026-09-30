@@ -1,0 +1,44 @@
+# Контекст сборки образа: только код пакета, pyproject.toml, deploy/ и (опц.) wheels/.
+# Данные, секреты, выгрузки Excel и тесты в образ не попадают.
+# (Шаблоны без "**/" в .dockerignore действуют только в корне контекста.)
+
+# данные и секреты
+data/
+backups/
+**/*.sqlite3
+**/*.sqlite3-wal
+**/*.sqlite3-shm
+**/secret.key
+**/.env
+**/.env.*
+**/*.xlsx
+**/*.xlsm
+**/*.pem
+**/*.key
+**/*.crt
+
+# разработка
+.git/
+.gitignore
+tests/
+scripts/
+docs/
+**/node_modules/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+test-results/
+playwright-report/
+
+# файлы самой сборки/документация
+Dockerfile
+docker-compose.yml
+Makefile
+*.md
