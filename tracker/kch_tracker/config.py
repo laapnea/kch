@@ -6,9 +6,18 @@ Environment variables (keyword overrides of `load_settings` win over them):
   TRACKER_DB                  database file, default <data dir>/tracker.sqlite3
   TRACKER_HOST / TRACKER_PORT listen address, default 0.0.0.0:8080
   TRACKER_PASSWORD            shared team password; empty → no password (VPN-only)
+  TRACKER_ALLOW_OPEN          1 → allow `serve` WITHOUT a password and without SSO outside demo
+                              mode (anyone who reaches the port may log in, as anybody);
+                              otherwise such a start is refused (exit code 2)
   TRACKER_SECRET              cookie HMAC key; empty → generated once into secret.key (0600)
   TRACKER_AUTH_HEADER         trusted SSO header (e.g. X-Remote-User), empty → off
+  TRACKER_AUTH_HEADER_SECRET  shared secret the SSO proxy must send in X-Tracker-Proxy-Secret;
+                              when set, the SSO header of a request without it is ignored
   TRACKER_ADMINS              admin names, comma-separated; empty → everyone is admin
+  TRACKER_MAX_STREAMS_PER_USER live SSE streams per person (default 20): a new one closes the
+                              oldest (it gets `resync`)
+  TRACKER_MAX_STREAMS         live SSE streams in total (default 1000): beyond → 503 stream_limit
+                              (the client falls back to polling)
   TRACKER_TZ                  team time zone, default Europe/Moscow
   TRACKER_DEMO                1 → seed demo data into an EMPTY db (`serve --demo` too);
                               also serves the developer pages under /dev/
@@ -62,11 +71,40 @@ class Settings:
     log_level: str = "INFO"
     # TRACKER_DEV_PAGES: serve static/dev/* (+ js/dev/*) outside demo mode.
     dev_pages: bool = False
+    # TRACKER_ALLOW_OPEN: explicitly allow a production start with no password and no SSO.
+    allow_open: bool = False
+    # TRACKER_AUTH_HEADER_SECRET: the SSO header counts only with X-Tracker-Proxy-Secret = this.
+    auth_header_secret: str | None = None
+    # TRACKER_MAX_STREAMS_PER_USER / TRACKER_MAX_STREAMS: live SSE stream caps.
+    max_streams_per_user: int = 20
+    max_streams: int = 1000
 
     @property
     def dev_pages_enabled(self) -> bool:
         """Developer pages (/dev/…, js/dev/…) are served in demo mode or on request only."""
         return self.demo or self.dev_pages
+
+    @property
+    def open_access(self) -> bool:
+        """Anyone who reaches the port could log in (as anybody): no password, no SSO header."""
+        return not self.password and not self.auth_header
+
+
+OPEN_ACCESS_ERROR = (
+    "Трекер не запущен: не задан ни TRACKER_PASSWORD (общий пароль команды), ни TRACKER_AUTH_HEADER "
+    "(вход через SSO-прокси). В таком режиме войти может любой, кто достучится до сервера, под любым "
+    "именем — а при пустом TRACKER_ADMINS ещё и администратором (импорт с заменой всех данных, удаление "
+    "задач). Задайте TRACKER_PASSWORD в .env (docker compose) или /etc/kch-tracker/kch-tracker.env "
+    "(systemd) и перезапустите. Если трекер виден только из закрытой сети и вход без пароля — осознанное "
+    "решение, задайте TRACKER_ALLOW_OPEN=1. Для пробы на своём компьютере: serve --demo."
+)
+
+
+def check_startup(settings: Settings) -> None:
+    """Refuse a production start in which anyone could log in as anybody (see OPEN_ACCESS_ERROR).
+    Demo mode and an explicit TRACKER_ALLOW_OPEN=1 are exempt. Raises ValueError (RU message)."""
+    if settings.open_access and not settings.demo and not settings.allow_open:
+        raise ValueError(OPEN_ACCESS_ERROR)
 
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
@@ -155,6 +193,16 @@ def _check_tz(value: Any) -> str:
     return tz
 
 
+def _positive_int(value: Any, env_name: str) -> int:
+    try:
+        n = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f"{env_name}: ожидается целое число, а не {value!r}") from None
+    if n < 1:
+        raise ValueError(f"{env_name}: должно быть не меньше 1, а не {n}")
+    return n
+
+
 def resolve_db_path(data_dir: str | Path | None = None, db_path: str | Path | None = None) -> Path:
     """Where the database is (same rules as load_settings), WITHOUT creating
     anything — for CLI commands that must not touch a missing data dir."""
@@ -189,6 +237,10 @@ def load_settings(**overrides: Any) -> Settings:
     demo = _parse_bool(pick("demo", "TRACKER_DEMO", False))
     dev_pages = _parse_bool(pick("dev_pages", "TRACKER_DEV_PAGES", False))
     cookie_secure = _parse_opt_bool(pick("cookie_secure", "TRACKER_COOKIE_SECURE", None))
+    allow_open = _parse_bool(pick("allow_open", "TRACKER_ALLOW_OPEN", False))
+    max_per_user = _positive_int(pick("max_streams_per_user", "TRACKER_MAX_STREAMS_PER_USER", 20),
+                                 "TRACKER_MAX_STREAMS_PER_USER")
+    max_streams = _positive_int(pick("max_streams", "TRACKER_MAX_STREAMS", 1000), "TRACKER_MAX_STREAMS")
     data_dir = Path(pick("data_dir", "TRACKER_DATA_DIR", "./data")).expanduser()
     data_dir.mkdir(parents=True, exist_ok=True)
     db_raw = pick("db_path", "TRACKER_DB", None)
@@ -200,6 +252,7 @@ def load_settings(**overrides: Any) -> Settings:
         secret = load_or_create_secret(data_dir)
 
     auth_header = _empty_to_none(pick("auth_header", "TRACKER_AUTH_HEADER", None))
+    auth_header_secret = _empty_to_none(pick("auth_header_secret", "TRACKER_AUTH_HEADER_SECRET", None))
 
     return Settings(
         data_dir=data_dir,
@@ -217,4 +270,8 @@ def load_settings(**overrides: Any) -> Settings:
                              or "127.0.0.1"),
         log_level=log_level,
         dev_pages=dev_pages,
+        allow_open=allow_open,
+        auth_header_secret=auth_header_secret.strip() if auth_header_secret else None,
+        max_streams_per_user=max_per_user,
+        max_streams=max_streams,
     )
