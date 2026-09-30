@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- The app's URLs are relative to the app root ('api/…'): resolve them from there. -->
+<base href="../">
+<title>КЧ Трекер — sync harness</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<script type="module" src="js/dev/sync-harness.js"></script>
+</head>
+<body>
+<!-- Headless test harness (no UI): boots store + api + sync after login and exposes window.__kch
+     for Playwright (tests/e2e/test_sync_core.py). Not linked from the app. -->
+<pre id="status">loading…</pre>
+</body>
+</html>

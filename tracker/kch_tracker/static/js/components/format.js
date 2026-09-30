@@ -13,13 +13,16 @@
  *   truncate(text, n)                             → text cut at n chars with «…»
  *   describeChange(field, from, to)               → {field, label, kind, from, to, fromText, toText, text}
  *                                                   text: «Статус: Backlog → In Progress»; archived: «Перенесена в архив» / «Возвращена из архива»
- *   describeEvent(event, dicts?)                  → {seq, type, actor, ts, icon, verb, taskId, taskTitle, changes:[describeChange…], text}
- *                                                   verb: «изменил(а) задачу» / «создал(а) задачу» / … ; text = verb + change texts (one line)
+ *   describeEvent(event, dicts?)                  → {seq, type, actor, ts, icon, verb, taskId, taskTitle, changes:[describeChange…], text, system?}
+ *                                                   verb: «изменил(а) задачу» / «создал(а) задачу» / «выбрал(а) эпоху 🕊️ 1989» / … ;
+ *                                                   text = verb + change texts (one line). An Excel import by
+ *                                                   someone who is not a person of the team (CLI / demo) → system:
+ *                                                   actor null, verb «Данные загружены из Excel (80 задач)»
  *   eventLine(event, dicts?)                      → «Андрей · T-12 «Название» · Статус: Backlog → In Progress»
  *   errorText(err)                                → RU message for an api.js ApiError / command error body (incl. validation details)
  */
 import { FIELD_BY_KEY, DATE_FIELDS, DICT_FIELD, KIND_LABELS, formatDateFull } from '../core/model.js';
-import { eraById } from '../core/eras.js';
+import { eraStyle } from '../core/notion.js';
 
 export const EMPTY = '—';
 
@@ -94,7 +97,7 @@ function taskLabel(id, title) {
  * Human-readable description of one event (history, activity feed, toasts).
  * Unknown event types degrade to {verb: type}.
  */
-export function describeEvent(ev, dicts) { // eslint-disable-line no-unused-vars
+export function describeEvent(ev, dicts) {
   const e = ev || {};
   const p = e.payload || {};
   const task = p.task || null;
@@ -136,9 +139,10 @@ export function describeEvent(ev, dicts) { // eslint-disable-line no-unused-vars
       const items = Array.isArray(p.items) ? p.items : [];
       out.icon = 'settings';
       if (kind === 'person' && items.length === 1 && items[0].value === e.actor && items[0].extra && items[0].extra.era) {
-        const era = eraById(items[0].extra.era);
+        // the same icons / names as everywhere else in the UI (notion.js ERA_STYLES, «эпоха»)
+        const st = eraStyle(items[0].extra.era);
         out.icon = 'sparkle';
-        out.verb = `выбрал(а) эру ${era ? `${era.emoji} ${era.name}` : items[0].extra.era}`;
+        out.verb = `выбрал(а) эпоху ${st.name ? `${st.icon} ${st.label || st.name}` : items[0].extra.era}`;
       } else if (String(e.entity_id || '').endsWith(':*')) {
         out.verb = `изменил(а) порядок в справочнике «${KIND_LABELS[kind] || kind}»`;
       } else {
@@ -161,8 +165,17 @@ export function describeEvent(ev, dicts) { // eslint-disable-line no-unused-vars
     case 'import.done': {
       const s = p.summary || {};
       const n = Number(s.tasks);
+      const count = Number.isFinite(n) ? ` (${pluralize(n, ['задача', 'задачи', 'задач'])})` : '';
       out.icon = 'upload';
-      out.verb = 'импортировал(а) данные из Excel' + (Number.isFinite(n) ? ` (${pluralize(n, ['задача', 'задачи', 'задач'])})` : '');
+      const people = dicts && Array.isArray(dicts.person) ? dicts.person.map((x) => x && x.value) : null;
+      if (!e.actor || (people && !people.includes(e.actor))) {
+        // a system import (CLI / demo seed): no person did it — «Данные загружены из Excel», no avatar
+        out.actor = null;
+        out.system = true;
+        out.verb = 'Данные загружены из Excel' + count;
+      } else {
+        out.verb = 'загрузил(а) данные из Excel' + count;
+      }
       break;
     }
     default:
