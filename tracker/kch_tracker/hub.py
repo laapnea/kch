@@ -1,0 +1,216 @@
+"""SSE subscriber hub + presence (SPEC §5).
+
+Everything here runs on the event-loop thread (no locks needed):
+- the processor calls `publish(event)` after each COMMIT;
+- each SSE generator owns one `Subscriber` with a bounded queue. A slow
+  consumer whose queue overflows is dropped with a `resync` frame, so it can
+  never block the writer (backpressure by disconnection, client re-bootstraps);
+- presence = connected SSE clients + heartbeats (`POST api/presence`) that
+  expire after `presence_ttl` seconds; a `presence` frame is broadcast only
+  when the computed snapshot actually changes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import logging
+import time
+import uuid
+from typing import Any, Callable
+
+from .db import dumps
+
+log = logging.getLogger("kch_tracker.hub")
+
+SUBSCRIBER_QUEUE_SIZE = 1000
+PRESENCE_TTL = 75.0
+PRESENCE_SWEEP_INTERVAL = 5.0
+
+# queue item kinds
+TX = "tx"
+PRESENCE = "presence"
+RESYNC = "resync"
+CLOSE = "close"
+
+
+class Subscriber:
+    __slots__ = ("sid", "name", "client_id", "queue", "dropped", "created")
+
+    def __init__(self, sid: int, name: str, client_id: str, maxsize: int):
+        self.sid = sid
+        self.name = name
+        self.client_id = client_id
+        # items: (kind, seq | None, data_json | None)
+        self.queue: asyncio.Queue[tuple[str, int | None, str | None]] = asyncio.Queue(maxsize)
+        self.dropped = False
+        self.created = time.monotonic()
+
+
+class Hub:
+    def __init__(self, *, queue_size: int = SUBSCRIBER_QUEUE_SIZE,
+                 presence_ttl: float = PRESENCE_TTL,
+                 sweep_interval: float = PRESENCE_SWEEP_INTERVAL):
+        self.queue_size = queue_size
+        self.presence_ttl = presence_ttl
+        self.sweep_interval = sweep_interval
+        self._subs: dict[int, Subscriber] = {}
+        self._ids = itertools.count(1)
+        # (name, client_id) -> (viewing | None, expires_at monotonic)
+        self._beats: dict[tuple[str, str], tuple[str | None, float]] = {}
+        self._presence_json = dumps({"users": []})
+        self._listeners: list[Callable[[dict], Any]] = []
+        self._sweeper: asyncio.Task | None = None
+        self.closed = False
+        self.published = 0
+        self.dropped = 0
+        self._shutdown: asyncio.Event | None = None
+
+    # ── lifecycle ──────────────────────────────────────────────────────────
+    async def start(self) -> None:
+        self.closed = False
+        self._shutdown = asyncio.Event()
+        if self._sweeper is None:
+            self._sweeper = asyncio.create_task(self._sweep_loop(), name="kch-presence-sweeper")
+
+    def close(self) -> None:
+        """Server shutdown: wake every SSE generator so it ends promptly."""
+        if self.closed:
+            return
+        self.closed = True
+        if self._shutdown is not None:
+            self._shutdown.set()
+        for sub in list(self._subs.values()):
+            self._terminate(sub, final_kind=None)
+        self._subs.clear()
+        if self._sweeper is not None:
+            self._sweeper.cancel()
+            self._sweeper = None
+
+    @property
+    def shutdown_event(self) -> asyncio.Event:
+        if self._shutdown is None:
+            self._shutdown = asyncio.Event()
+        return self._shutdown
+
+    # ── subscribers ────────────────────────────────────────────────────────
+    @property
+    def subscriber_count(self) -> int:
+        return len(self._subs)
+
+    def subscribe(self, name: str, client_id: str | None = None) -> Subscriber:
+        sub = Subscriber(next(self._ids), name, client_id or uuid.uuid4().hex, self.queue_size)
+        if self.closed:
+            sub.dropped = True
+            sub.queue.put_nowait((CLOSE, None, None))
+            return sub
+        self._subs[sub.sid] = sub
+        self._broadcast_presence_if_changed()
+        return sub
+
+    def unsubscribe(self, sub: Subscriber) -> None:
+        if self._subs.pop(sub.sid, None) is not None:
+            self._broadcast_presence_if_changed()
+
+    def _terminate(self, sub: Subscriber, final_kind: str | None) -> None:
+        """Empty the queue and leave [final frame], CLOSE in it."""
+        sub.dropped = True
+        q = sub.queue
+        while True:
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+        if final_kind is not None:
+            q.put_nowait((final_kind, None, "{}"))
+        q.put_nowait((CLOSE, None, None))
+
+    def _offer(self, sub: Subscriber, item: tuple[str, int | None, str | None]) -> bool:
+        try:
+            sub.queue.put_nowait(item)
+            return True
+        except asyncio.QueueFull:
+            log.warning("SSE subscriber %s (%s) overflowed — dropping with resync", sub.sid, sub.name)
+            self.dropped += 1
+            self._subs.pop(sub.sid, None)
+            self._terminate(sub, final_kind=RESYNC)
+            return False
+
+    def publish(self, event: dict) -> None:
+        """Fan an event out to every subscriber (never blocks)."""
+        self.published += 1
+        for fn in list(self._listeners):
+            try:
+                fn(event)
+            except Exception:  # pragma: no cover - listener bugs must not break the writer
+                log.exception("hub listener failed")
+        if not self._subs:
+            return
+        item = (TX, int(event["seq"]), dumps(event))
+        overflowed = False
+        for sub in list(self._subs.values()):
+            if not self._offer(sub, item):
+                overflowed = True
+        if overflowed:
+            self._broadcast_presence_if_changed()
+
+    def add_listener(self, fn: Callable[[dict], Any]) -> None:
+        self._listeners.append(fn)
+
+    # ── presence ───────────────────────────────────────────────────────────
+    def heartbeat(self, name: str, client_id: str, viewing: str | None) -> bool:
+        """Register/refresh a presence heartbeat; returns True if presence changed."""
+        self._beats[(name, client_id)] = (viewing, time.monotonic() + self.presence_ttl)
+        return self._broadcast_presence_if_changed()
+
+    def leave(self, name: str, client_id: str) -> bool:
+        self._beats.pop((name, client_id), None)
+        return self._broadcast_presence_if_changed()
+
+    def presence(self) -> dict:
+        now = time.monotonic()
+        users: dict[str, dict[str, set]] = {}
+        for sub in self._subs.values():
+            u = users.setdefault(sub.name, {"clients": set(), "viewing": set()})
+            u["clients"].add(sub.client_id)
+        for (name, client_id), (viewing, expires) in self._beats.items():
+            if expires <= now:
+                continue
+            u = users.setdefault(name, {"clients": set(), "viewing": set()})
+            u["clients"].add(client_id)
+            if viewing:
+                u["viewing"].add(viewing)
+        return {"users": [
+            {"name": name, "clients": len(u["clients"]), "viewing": sorted(u["viewing"])}
+            for name, u in sorted(users.items())
+        ]}
+
+    def _expire(self) -> None:
+        now = time.monotonic()
+        for key in [k for k, (_, exp) in self._beats.items() if exp <= now]:
+            del self._beats[key]
+
+    def _broadcast_presence_if_changed(self) -> bool:
+        if self.closed:
+            return False
+        self._expire()
+        data = dumps(self.presence())
+        if data == self._presence_json:
+            return False
+        self._presence_json = data
+        item = (PRESENCE, None, data)
+        for sub in list(self._subs.values()):
+            self._offer(sub, item)
+        return True
+
+    @property
+    def presence_json(self) -> str:
+        return self._presence_json
+
+    async def _sweep_loop(self) -> None:
+        try:
+            while not self.closed:
+                await asyncio.sleep(self.sweep_interval)
+                self._broadcast_presence_if_changed()
+        except asyncio.CancelledError:
+            pass
