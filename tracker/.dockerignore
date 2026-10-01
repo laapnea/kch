@@ -23,6 +23,7 @@ backups/
 tests/
 scripts/
 docs/
+demo/
 **/node_modules/
 **/__pycache__/
 **/*.pyc
