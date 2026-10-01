@@ -136,8 +136,7 @@ export function Sidebar({ route, onNavigate, onCollapse, mobile = false }) {
           <${Row} depth=${1} icon="board" label="Доска" href="#/kanban" dataNav="kanban" selected=${r.name === 'kanban' && !onTask} onClick=${nav} />
           <${Row} depth=${1} icon="timeline" label="Хронология" href="#/gantt" dataNav="gantt" selected=${r.name === 'gantt' && !onTask} onClick=${nav} />` : null}
         <${Row} emoji="📊" label="Статистика" href="#/stats" dataNav="stats" selected=${r.name === 'stats'} onClick=${nav}
-          toggle=${html`<${Toggle} open=${tree.stats} onToggle=${() => flip('stats')} label="Статистика" />`} />
-        ${tree.stats ? html`<div class="sidebar-row sidebar-row--muted sidebar-row--empty" style=${{ '--depth': 1 }}><span class="sidebar-label faint">Нет вложенных страниц</span></div>` : null}
+          toggle=${html`<span class="sidebar-toggle is-spacer" aria-hidden="true"></span>`} />
       </div>
       <div class="sidebar-section"><div class="sidebar-section-label">Люди</div>
         <${Row} emoji="👥" label="Все люди" href="#/people" dataNav="people" selected=${r.name === 'people'} onClick=${nav} />

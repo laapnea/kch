@@ -213,7 +213,9 @@ async def test_throughput_http(tmp_path, capsys):
 
     root = Path(__file__).resolve().parents[1]
     port = free_port()
-    env = dict(os.environ, TRACKER_DATA_DIR=str(tmp_path / "data"), TRACKER_SECRET="s" * 32, PYTHONPATH=str(root))
+    # a password-less throwaway server: the start-up check wants that to be explicit
+    env = dict(os.environ, TRACKER_DATA_DIR=str(tmp_path / "data"), TRACKER_SECRET="s" * 32, PYTHONPATH=str(root),
+               TRACKER_ALLOW_OPEN="1")
     proc = subprocess.Popen([sys.executable, "-m", "kch_tracker", "serve", "--host", "127.0.0.1", "--port", str(port)],
                             cwd=str(root), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

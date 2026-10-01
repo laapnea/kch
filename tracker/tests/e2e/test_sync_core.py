@@ -342,11 +342,16 @@ def test_login_wrong_password_and_presence_viewing(server_factory, user):
     t = api.first_task()
     js(page, "(id) => { window.__kch.router.openTask(id); return true; }", t["id"])
     deadline = time.monotonic() + 5
+    users: list = []
     while time.monotonic() < deadline:
-        users = api.http.post("api/presence", json={"client_id": "probe-e2e"}).json()["presence"]["users"]
+        r = api.http.post("api/presence", json={"client_id": "probe-e2e"})
+        if r.status_code == 429:  # heartbeats are rate-limited per tab: wait as the server says
+            time.sleep(float(r.headers.get("retry-after", "1")))
+            continue
+        users = r.json()["presence"]["users"]
         if any(u["name"] == "Аида" and t["id"] in u["viewing"] for u in users):
             break
-        time.sleep(0.1)
+        time.sleep(0.25)
     else:
         pytest.fail(f"viewing not reported: {users}")
     js(page, "window.__kch.router.closeTask() || true")

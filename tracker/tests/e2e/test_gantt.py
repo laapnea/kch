@@ -280,6 +280,12 @@ def test_drag_move_resize_escape_click_and_create(server, user):
     n0 = len(api.tasks())
     page.locator(".btn-new-main").click()
     page.wait_for_selector(".peek textarea.peek-title", timeout=5000)
+    # a draft until the first real input (UX review: an untouched «Новая задача» must not be saved for everybody)
+    page.wait_for_function("() => document.activeElement && document.activeElement.matches('.peek textarea.peek-title')", timeout=3000)
+    time.sleep(0.3)
+    assert len(api.tasks()) == n0
+    page.keyboard.type("Задача с хронологии")
+    page.keyboard.press("Enter")
     deadline = time.monotonic() + 10
     while len(api.tasks()) == n0 and time.monotonic() < deadline:
         time.sleep(0.1)

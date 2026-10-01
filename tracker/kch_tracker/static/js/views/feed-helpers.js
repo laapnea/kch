@@ -8,6 +8,9 @@
  *   FEED_TYPES                      [{id, label}] — the «Тип» filter («Все события», «Создание», …)
  *   eventCategory(ev)               → 'created'|'updated'|'archived'|'deleted'|'dicts'|'import'|'other'
  *   eventTaskIds(ev)                → task ids an event touches (task.* entity; dict.renamed cascades)
+ *   isBeforeImport(ev, lastImportSeq) → the event is at or before the latest import: its task ids named a
+ *                                     PREVIOUS incarnation (an import recreates every task, and a sheet may reuse
+ *                                     an id) — the feed shows it with its own snapshot, not linked, not retitled
  *   isRenameCascade(ev)             → a task.updated WITHOUT cmd_id: the per-task echo of a dict.renamed (the feed
  *                                     folds them into the rename item: «Обновлено 4 задачи»)
  *   mergeEvents(a, b)               → one list, deduplicated by seq, newest first
@@ -89,6 +92,13 @@ export function eventTaskIds(ev) {
   }
   if (ev.type === 'dict.renamed' && Array.isArray(p.tasks)) return p.tasks.map((t) => t && t.id).filter(Boolean);
   return [];
+}
+
+export function isBeforeImport(ev, lastImportSeq) {
+  if (!ev || ev.seq == null || ev.seq === '') return false;
+  const n = Number(ev.seq);
+  const cut = Number(lastImportSeq);
+  return Number.isFinite(n) && Number.isFinite(cut) && cut > 0 && n <= cut;
 }
 
 const DICT_TASK_FIELDS = ['status', 'type', 'priority', 'owner', 'stream'];

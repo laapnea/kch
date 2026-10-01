@@ -87,7 +87,10 @@ def test_check_missing_db(data_dir):
 
 @pytest.fixture
 def fake_xlsx(monkeypatch):
+    from kch_tracker import xlsx_io as real_xlsx  # the report formatter is pure: keep the real one
+
     mod = types.ModuleType("kch_tracker.xlsx_io")
+    mod.format_import_report = real_xlsx.format_import_report
     written = {}
 
     def parse_workbook(src, *, tz="Europe/Moscow"):
@@ -113,10 +116,15 @@ def test_import_export_cli(data_dir, tmp_path, fake_xlsx, capsys):
     src.write_bytes(b"PK")
     assert main(["import-xlsx", str(src), "--dry-run"]) == 0
     out = capsys.readouterr().out
-    assert "синтетическое предупреждение" in out and "T-3 [Иван] status" in out and "--dry-run" in out
+    assert "синтетическое предупреждение" in out and "--dry-run" in out
+    # a Russian report (UX review #9): no raw JSON, English field names or Python reprs
+    assert "Задач: 1" in out and "T-3 · Иван · Статус: в «Бэклог» «Done», на листе «Review»" in out
+    assert "{" not in out and "status" not in out and "'Done'" not in out and "None" not in out
     assert main(["import-xlsx", str(src)]) == 0
     assert [t["id"] for t in db.snapshot(data_dir / "tracker.sqlite3")[0]] == ["T-3"]
+    capsys.readouterr()
     assert main(["import-xlsx", str(src)]) == 2  # has tasks → needs --replace
+    assert "В базе уже 1 задача." in capsys.readouterr().err
     assert main(["import-xlsx", str(src), "--replace"]) == 0
     out_file = tmp_path / "out" / "export.xlsx"
     assert main(["export-xlsx", str(out_file), "--no-archived"]) == 0
@@ -156,6 +164,7 @@ def test_serve_trusts_forwarded_headers_only_from_configured_proxies(data_dir, m
 
     calls = []
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append(kw))
+    monkeypatch.setenv("TRACKER_PASSWORD", "team-pw")
     assert main(["serve", "--port", "18089"]) == 0
     assert calls[-1]["forwarded_allow_ips"] == "127.0.0.1" and calls[-1]["proxy_headers"] is True
     monkeypatch.setenv("TRACKER_FORWARDED_ALLOW_IPS", "10.1.2.3")
@@ -163,6 +172,63 @@ def test_serve_trusts_forwarded_headers_only_from_configured_proxies(data_dir, m
     assert calls[-1]["forwarded_allow_ips"] == "10.1.2.3"
     main(["serve", "--forwarded-allow-ips", "172.16.0.0/12"])
     assert calls[-1]["forwarded_allow_ips"] == "172.16.0.0/12"
+
+
+def test_serve_refuses_open_production_start(data_dir, monkeypatch, capsys):
+    """No TRACKER_PASSWORD and no TRACKER_AUTH_HEADER outside demo mode: anyone who reaches the
+    port could log in as anybody (and, with an empty TRACKER_ADMINS, as an admin) → exit code 2
+    with a RU explanation, unless TRACKER_ALLOW_OPEN=1 says it is deliberate."""
+    import uvicorn
+
+    calls = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append(kw))
+    assert main(["serve"]) == 2 and calls == []
+    err = capsys.readouterr().err
+    assert "Трекер не запущен" in err and "TRACKER_PASSWORD" in err and "TRACKER_AUTH_HEADER" in err
+    assert "TRACKER_ALLOW_OPEN=1" in err and "serve --demo" in err
+    monkeypatch.setenv("TRACKER_ALLOW_OPEN", "0")
+    assert main(["serve"]) == 2 and calls == []
+    # each of these makes the start legitimate
+    assert main(["serve", "--demo"]) == 0 and len(calls) == 1
+    for key, value in (("TRACKER_ALLOW_OPEN", "1"), ("TRACKER_PASSWORD", "pw"),
+                       ("TRACKER_AUTH_HEADER", "X-Remote-User"), ("TRACKER_DEMO", "1")):
+        for k in ("TRACKER_ALLOW_OPEN", "TRACKER_PASSWORD", "TRACKER_AUTH_HEADER", "TRACKER_DEMO"):
+            monkeypatch.delenv(k, raising=False)
+        monkeypatch.setenv(key, value)
+        n = len(calls)
+        assert main(["serve"]) == 0 and len(calls) == n + 1, key
+    monkeypatch.setenv("TRACKER_ALLOW_OPEN", "maybe")
+    monkeypatch.delenv("TRACKER_DEMO")
+    assert main(["serve"]) == 2  # not a boolean: refused like any bad setting
+
+
+def test_serve_refusal_real_process_exit_code(tmp_path):
+    """The real process: exit code 2 and the explanation on stderr (docker logs / journald)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TRACKER_")}
+    env.update(TRACKER_DATA_DIR=str(tmp_path / "data"), TRACKER_SECRET="s" * 32, PYTHONPATH=str(ROOT))
+    r = subprocess.run([sys.executable, "-m", "kch_tracker", "serve", "--host", "127.0.0.1", "--port", "18189"],
+                       cwd=str(ROOT), env=env, capture_output=True, timeout=60)
+    assert r.returncode == 2, r.stderr
+    err = r.stderr.decode("utf-8")
+    assert "TRACKER_PASSWORD" in err and "TRACKER_ALLOW_OPEN=1" in err and "Traceback" not in err
+
+
+def test_stream_cap_settings_are_validated(data_dir, monkeypatch, capsys):
+    from kch_tracker.config import load_settings
+
+    s = load_settings()
+    assert (s.max_streams_per_user, s.max_streams) == (20, 1000)
+    monkeypatch.setenv("TRACKER_MAX_STREAMS_PER_USER", "3")
+    monkeypatch.setenv("TRACKER_MAX_STREAMS", "50")
+    s = load_settings()
+    assert (s.max_streams_per_user, s.max_streams) == (3, 50)
+    monkeypatch.setenv("TRACKER_PASSWORD", "pw")
+    for bad in ("0", "-1", "много"):
+        monkeypatch.setenv("TRACKER_MAX_STREAMS", bad)
+        with pytest.raises(ValueError, match="TRACKER_MAX_STREAMS"):
+            load_settings()
+        assert main(["serve"]) == 2  # refused before anything starts
+        assert "TRACKER_MAX_STREAMS" in capsys.readouterr().err
 
 
 # ─── hardening ───────────────────────────────────────────────────────────────
@@ -173,6 +239,7 @@ def test_serve_configures_app_logging(data_dir, monkeypatch, capsys):
 
     calls = []
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append(kw))
+    monkeypatch.setenv("TRACKER_PASSWORD", "team-pw")
     assert main(["serve"]) == 0
     cfg = calls[-1]["log_config"]
     assert calls[-1]["log_level"] == "info"

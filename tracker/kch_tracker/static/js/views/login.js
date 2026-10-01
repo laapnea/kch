@@ -4,7 +4,8 @@
  *
  *   centered 360 px column: 📋, «Вход в КЧ Трекер», «Кто вы? Выберите себя из команды.», the team as a
  *   2-column radio grid (era-accent avatar + name + era emoji), «Пароль команды» when the server requires it,
- *   RU errors (wrong password, unknown person, offline), «Войти». The last chosen name is remembered
+ *   RU errors (wrong password, unknown person, offline, too many attempts — 429: the server's message and
+ *   «Подождите N с» on the disabled button until details.retry_after passes), «Войти». The last chosen name is remembered
  *   (localStorage 'kch_last_login'). SSO mode (auth header, no cookie login) shows an explanation instead.
  *   On success actions.login() starts the session and the root switches to the App by itself.
  */
@@ -22,6 +23,12 @@ function readLast() {
   try { return localStorage.getItem(LAST_KEY) || ''; } catch (e) { return ''; }
 }
 
+/** Seconds to wait after a 429 (server: details.retry_after / nginx: the same JSON), 1…3600, default 60. */
+export function retryAfterSeconds(err) {
+  const n = Number(err && err.details && err.details.retry_after);
+  return Number.isFinite(n) && n > 0 ? Math.min(3600, Math.ceil(n)) : 60;
+}
+
 export function LoginView() {
   const [opts, setOpts] = useState(null);
   const [loadError, setLoadError] = useState('');
@@ -29,8 +36,21 @@ export function LoginView() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [waitUntil, setWaitUntil] = useState(0); // too many attempts (429): no new attempt before this
+  const [nowMs, setNowMs] = useState(0);
   const gridRef = useRef(null);
   const pwRef = useRef(null);
+
+  useEffect(() => {
+    if (!waitUntil) return undefined;
+    const t = setInterval(() => {
+      const n = Date.now();
+      setNowMs(n);
+      if (n >= waitUntil) { setWaitUntil(0); setError(''); }
+    }, 1000);
+    return () => clearInterval(t);
+  }, [waitUntil]);
+  const waitLeft = waitUntil ? Math.max(0, Math.ceil((waitUntil - nowMs) / 1000)) : 0;
 
   const load = () => {
     setLoadError('');
@@ -50,7 +70,7 @@ export function LoginView() {
 
   const submit = async (e) => {
     if (e) e.preventDefault();
-    if (busy) return;
+    if (busy || waitLeft > 0) return;
     if (!name) { setError('Выберите себя в списке'); return; }
     if (needPassword && !password) { setError('Введите пароль команды'); if (pwRef.current) pwRef.current.focus(); return; }
     setBusy(true);
@@ -59,6 +79,13 @@ export function LoginView() {
     setBusy(false);
     if (!r.ok) {
       const code = r.error && r.error.code;
+      if (code === 'rate_limited' || (r.error && r.error.status === 429)) {
+        const t = Date.now();
+        setNowMs(t);
+        setWaitUntil(t + retryAfterSeconds(r.error) * 1000);
+        setError(r.message || 'Слишком много попыток входа. Подождите и попробуйте снова.');
+        return;
+      }
       setError(code === 'bad_password' ? 'Неверный пароль. Попробуйте ещё раз.' : (r.message || 'Не удалось войти'));
       if (code === 'bad_password' && pwRef.current) { pwRef.current.select(); pwRef.current.focus(); }
       return;
@@ -111,11 +138,12 @@ export function LoginView() {
       ${needPassword ? html`<div class="field"><label class="field-label" for="kch-login-pw">Пароль команды</label>
         <input id="kch-login-pw" ref=${pwRef} class="input" type="password" autocomplete="current-password" value=${password}
           aria-describedby="kch-login-pw-hint" aria-invalid=${error && password ? 'true' : 'false'}
-          onInput=${(e) => { setPassword(e.currentTarget.value); setError(''); }} />
+          onInput=${(e) => { setPassword(e.currentTarget.value); if (!waitUntil) setError(''); }} />
         <span class="field-hint" id="kch-login-pw-hint">Спросите у администратора, если не помните.</span></div>` : null}
-      ${error ? html`<p class="field-hint is-error auth-error" role="alert">${error}</p>` : null}
-      <button type="submit" class="btn btn--primary btn--lg btn--block auth-submit" disabled=${busy} aria-busy=${busy ? 'true' : 'false'}>
-        ${busy ? 'Входим…' : (name ? `Войти как ${name}` : 'Войти')}</button>
+      ${error ? html`<p class=${'field-hint is-error auth-error' + (waitLeft ? ' auth-error--wait' : '')} role="alert">${error}</p>` : null}
+      <button type="submit" class="btn btn--primary btn--lg btn--block auth-submit" disabled=${busy || waitLeft > 0}
+        aria-busy=${busy ? 'true' : 'false'} data-wait=${waitLeft || undefined}>
+        ${busy ? 'Входим…' : (waitLeft ? `Подождите ${waitLeft} с` : (name ? `Войти как ${name}` : 'Войти'))}</button>
     </form>`;
   }
 

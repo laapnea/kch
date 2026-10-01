@@ -252,7 +252,8 @@ async def test_bootstrap_and_commands(asgi):
     _, c = await asgi()
     await login(c)
     boot = (await c.get("/api/bootstrap")).json()
-    assert set(boot) == {"me", "dicts", "tasks", "seq", "server_time", "version", "admins_all"}
+    assert set(boot) == {"me", "dicts", "tasks", "seq", "last_import_seq", "server_time", "version", "admins_all"}
+    assert boot["last_import_seq"] == 0  # never imported
     assert boot["tasks"] == [] and boot["seq"] == 0 and boot["admins_all"] is True and boot["version"] == "1.0.0"
     assert list(boot["dicts"]) == ["status", "type", "priority", "person", "stream"]
     assert [i["value"] for i in boot["dicts"]["status"]][:2] == ["Backlog", "In Progress"]
@@ -576,7 +577,7 @@ async def test_unexpected_error_is_json_500_with_headers(settings_factory, monke
 
             def boom(path):
                 raise RuntimeError("boom")
-            monkeypatch.setattr(api_mod.db, "snapshot", boom)
+            monkeypatch.setattr(api_mod.db, "bootstrap_snapshot", boom)
             r = await c.get("/api/bootstrap")
             assert_error(r, 500, "internal")
             assert_security_headers(r)
@@ -606,6 +607,7 @@ def test_module_level_app_is_lazy(tmp_path, monkeypatch):
     """`uvicorn kch_tracker.api:app` works; importing the module creates nothing."""
     monkeypatch.setenv("TRACKER_DATA_DIR", str(tmp_path / "lazy"))
     monkeypatch.setenv("TRACKER_SECRET", "x" * 32)
+    monkeypatch.setenv("TRACKER_PASSWORD", "team-pw")
     assert "app" not in vars(api_mod) and not (tmp_path / "lazy").exists()
     try:
         app = api_mod.app
@@ -614,6 +616,26 @@ def test_module_level_app_is_lazy(tmp_path, monkeypatch):
         vars(api_mod).pop("app", None)
     with pytest.raises(AttributeError):
         api_mod.nope  # noqa: B018
+
+
+def test_env_built_app_refuses_open_production_start(tmp_path, monkeypatch, capsys):
+    """`uvicorn kch_tracker.api:app` / `--factory create_app` apply the same start-up check as
+    `serve`: no password and no SSO outside demo mode → exit 2 with a RU explanation."""
+    monkeypatch.setenv("TRACKER_DATA_DIR", str(tmp_path / "d"))
+    monkeypatch.setenv("TRACKER_SECRET", "x" * 32)
+    with pytest.raises(SystemExit) as ei:
+        api_mod.create_app()
+    assert ei.value.code == 2
+    err = capsys.readouterr().err
+    assert "TRACKER_PASSWORD" in err and "TRACKER_ALLOW_OPEN=1" in err and "--demo" in err
+    assert "app" not in vars(api_mod)
+    for env in ({"TRACKER_ALLOW_OPEN": "1"}, {"TRACKER_DEMO": "1"}, {"TRACKER_AUTH_HEADER": "X-Remote-User"},
+                {"TRACKER_PASSWORD": "pw"}):
+        for k in ("TRACKER_ALLOW_OPEN", "TRACKER_DEMO", "TRACKER_AUTH_HEADER", "TRACKER_PASSWORD"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        assert api_mod.create_app().state.settings.data_dir == tmp_path / "d"
 
 
 def test_sse_frames_never_fail_to_encode():

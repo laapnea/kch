@@ -198,6 +198,22 @@ def _norm_header(v: Any) -> str:
     return re.sub(r"\s+", " ", v.replace("ё", "е").replace("Ё", "Е")).strip().casefold()
 
 
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    """Russian plural form for n: _plural(3, "задача", "задачи", "задач") → "задачи"."""
+    a = abs(int(n)) % 100
+    b = a % 10
+    if 10 < a < 20:
+        return many
+    if 1 < b < 5:
+        return few
+    return one if b == 1 else many
+
+
+def _in_tasks(n: int) -> str:
+    """«в 1 задаче» / «в 3 задачах» / «в 21 задаче» — the prepositional case agrees with the number."""
+    return f"в {n} {'задаче' if n % 10 == 1 and n % 100 != 11 else 'задачах'}"
+
+
 def _fold(v: str) -> str:
     return re.sub(r"\s+", " ", v).strip().casefold()
 
@@ -1241,7 +1257,8 @@ def parse_workbook(src: str | Path | bytes | BinaryIO, *, tz: str = "Europe/Mosc
             if t["created_at"] is None:
                 t["created_at"] = now
     for (kind, raw, c), n in canon_log.items():
-        warn(f"Справочник «{KIND_TITLES[kind]}»: «{raw}» приведено к значению справочника «{c}» ({n} задач)")
+        warn(f"Справочник «{KIND_TITLES[kind]}»: «{raw}» приведено к значению справочника «{c}» "
+             f"({n} {_plural(n, 'задача', 'задачи', 'задач')})")
 
     # ── dictionaries: block + cached «► список» + values used by tasks
     dicts = _merge_dicts(blocks, tasks, config_name, warn)
@@ -1344,7 +1361,7 @@ def _merge_dicts(blocks: dict[str, _Block], tasks: list[dict], config_name: str 
             items.append({"kind": kind, "value": v, "color": None, "sort_order": top, "active": True,
                           "final": kind == "status" and blk is None and _fold(v) in _FINAL_GUESS, "extra": {}})
             known.add(v)
-            tail = f", используется в {n} задачах" if n else ""
+            tail = f", используется {_in_tasks(n)}" if n else ""
             warn(f"Справочник «{title}»: «{v}» нет в блоке «{title}» листа {cfg}, но есть в кэше «► список»{tail} — "
                  "добавлено как активное значение")
         for v in first_use[kind]:
@@ -1355,7 +1372,7 @@ def _merge_dicts(blocks: dict[str, _Block], tasks: list[dict], config_name: str 
                           "final": kind == "status" and blk is None and _fold(v) in _FINAL_GUESS, "extra": {}})
             known.add(v)
             if blk is not None:
-                warn(f"Справочник «{title}»: «{v}» используется в {used[kind][v]} задачах, но отсутствует "
+                warn(f"Справочник «{title}»: «{v}» используется {_in_tasks(used[kind][v])}, но отсутствует "
                      f"в справочнике листа {cfg} — добавлено как активное значение")
         for it in items:
             it["sort_order"] = _num_out(it["sort_order"])
@@ -1424,7 +1441,8 @@ def _drift(person_tables: list[tuple[str, _Table]], tasks: list[dict], occurrenc
         if n:
             ids = sorted({d["task_id"] for d in drift[before:]}, key=_id_sort_key)
             shown = ", ".join(ids[:12]) + (" …" if len(ids) > 12 else "")
-            warn(f"Лист «{sheet}»: {n} расхожд. с «{BACKLOG_SHEET}» по задачам {shown} — "
+            warn(f"Лист «{sheet}»: {n} {_plural(n, 'расхождение', 'расхождения', 'расхождений')} "
+                 f"с «{BACKLOG_SHEET}» по задачам {shown} — "
                  f"импортированы значения из «{BACKLOG_SHEET}»")
     return drift
 
@@ -1963,3 +1981,80 @@ def build_workbook(tasks: list[dict], dicts: dict[str, list[dict]], *, today: da
     bio = io.BytesIO()
     wb.save(bio)
     return bio.getvalue()
+
+
+# ─── the import report of the CLI (python -m kch_tracker import-xlsx) ───────────
+
+_SUMMARY_FIXES: tuple[tuple[str, tuple[str, str, str]], ...] = (
+    ("duplicates_fixed", ("{n} дубликат ID исправлен", "{n} дубликата ID исправлены", "{n} дубликатов ID исправлено")),
+    ("ids_assigned", ("ID присвоен {n} задаче", "ID присвоены {n} задачам", "ID присвоены {n} задачам")),
+    ("skipped_rows", ("{n} строка пропущена", "{n} строки пропущены", "{n} строк пропущено")),
+    ("blank_rows_ignored", ("{n} пустая строка", "{n} пустые строки", "{n} пустых строк")),
+    ("no_created_at", ("{n} задача без даты создания", "{n} задачи без даты создания", "{n} задач без даты создания")),
+)
+
+
+def _report_value(field: str, v: Any) -> str:
+    if v is None or v == "":
+        return "пусто"
+    if field in DATE_FIELDS and isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        return f"{v[8:10]}.{v[5:7]}.{v[:4]}"
+    if isinstance(v, bool):
+        return "да" if v else "нет"
+    text = str(v).replace("\n", " ")
+    return f"«{text if len(text) <= 60 else text[:59] + '…'}»"
+
+
+def format_import_report(summary: dict, warnings: Iterable[str] = (), drift: Iterable[dict] = ()) -> list[str]:
+    """Human-readable Russian lines of an import check (the CLI's dry-run / import output; the web UI shows the
+    same facts in «Настройки → Данные»): no English keys, no Python reprs, no raw JSON."""
+    s = summary or {}
+    out: list[str] = ["Сводка:"]
+    n = int(s.get("tasks") or 0)
+    head = f"  Задач: {n}"
+    if s.get("active") is not None or s.get("archived") is not None:
+        head += f" (активных {int(s.get('active') or 0)}, в архиве {int(s.get('archived') or 0)})"
+    out.append(head)
+    d = s.get("dicts") or {}
+    if isinstance(d, dict) and d:
+        parts = [f"{KIND_TITLES.get(k, k).lower()} {int(v or 0)}" for k, v in d.items()]
+        out.append("  Справочники: " + ", ".join(parts))
+    fixes = [_plural(int(s[k]), *forms).format(n=int(s[k])) for k, forms in _SUMMARY_FIXES if s.get(k)]
+    if fixes:
+        out.append("  При чтении: " + ", ".join(fixes))
+    sheets = []
+    if s.get("backlog_sheet"):
+        sheets.append(f"задачи — «{s['backlog_sheet']}»")
+    if s.get("config_sheet"):
+        sheets.append(f"справочники — «{s['config_sheet']}»")
+    if s.get("person_sheets"):
+        sheets.append("личные листы — " + ", ".join(s["person_sheets"]))
+    if sheets:
+        out.append("  Листы: " + "; ".join(sheets))
+    if s.get("ignored_sheets"):
+        out.append("  Не импортируются (производные листы): " + ", ".join(s["ignored_sheets"]))
+    warns = list(warnings or ())
+    if warns:
+        out.append("")
+        out.append(f"Предупреждения ({len(warns)}):")
+        out.extend(f"  - {w}" for w in warns)
+    rows = list(drift or ())
+    if rows:
+        out.append("")
+        out.append(f"Расхождения личных листов с «{BACKLOG_SHEET}» ({len(rows)}) — "
+                   f"импортированы значения из «{BACKLOG_SHEET}»:")
+        for r in rows:
+            field = r.get("field")
+            who = r.get("person") or "?"
+            tid = r.get("task_id") or "без ID"
+            if field == "task":
+                if r.get("sheet") is None:
+                    what = f"есть в «{BACKLOG_SHEET}», нет на листе"
+                else:
+                    what = f"есть на листе ({_report_value('title', r.get('sheet'))}), нет в «{BACKLOG_SHEET}»"
+                out.append(f"  {tid} · {who}: задача {what}")
+                continue
+            label = FIELD_LABELS.get(field, field)
+            out.append(f"  {tid} · {who} · {label}: в «{BACKLOG_SHEET}» {_report_value(field, r.get('backlog'))}, "
+                       f"на листе {_report_value(field, r.get('sheet'))}")
+    return out

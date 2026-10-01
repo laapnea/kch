@@ -18,7 +18,7 @@ from collections.abc import Iterator
 
 from . import domain
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _PRAGMAS = (
     "PRAGMA journal_mode=WAL",
@@ -47,8 +47,16 @@ CREATE INDEX IF NOT EXISTS events_entity ON events(entity_id, seq);
 CREATE INDEX IF NOT EXISTS tasks_rank ON tasks(rank);
 """
 
-# Future migrations: MIGRATIONS[n] upgrades schema n -> n+1.
-MIGRATIONS: dict[int, str] = {}
+# MIGRATIONS[n] upgrades schema n -> n+1 (a new database is created as v1 and migrated too).
+MIGRATIONS: dict[int, str] = {
+    # v2: the conflicts of a `partial` task.update, so a retry of the same cmd_id
+    # (response lost) gets them back with its `duplicate` answer
+    1: "ALTER TABLE events ADD COLUMN conflicts TEXT",
+}
+
+# The database holds all the team's data: created owner-only (0600) whatever the
+# umask; SQLite gives its -wal/-shm/-journal files the same mode as the database.
+DB_FILE_MODE = 0o600
 
 TASK_COLUMNS = domain.TASK_FIELDS  # identical order to the JSON shape
 _TASK_SELECT = "SELECT " + ", ".join(TASK_COLUMNS) + " FROM tasks"
@@ -121,8 +129,31 @@ def write_tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 
 # ─── schema / init ───────────────────────────────────────────────────────────
 
+def ensure_private_file(path: str | Path) -> None:
+    """Create the database file with DB_FILE_MODE before SQLite does (it would
+    use 0644 & ~umask); an existing file loses any permission for "others"
+    (0644 → 0640; group bits are left alone — e.g. a backup group)."""
+    if str(path) == ":memory:" or str(path).startswith("file:"):
+        return
+    p = Path(path)
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, DB_FILE_MODE)
+    except FileExistsError:
+        try:
+            mode = p.stat().st_mode & 0o777
+            if mode & 0o007:
+                os.chmod(p, mode & ~0o007)
+        except OSError:  # pragma: no cover - not ours / exotic file systems
+            pass
+        return
+    except OSError:  # pragma: no cover - read-only dir etc.: sqlite reports it
+        return
+    os.close(fd)  # an empty file is a valid empty database
+
+
 def init_db(path: str | Path, *, seed_dicts: bool = True) -> None:
     """Create schema (idempotent), run migrations, seed default dicts if empty."""
+    ensure_private_file(path)
     conn = connect(path)
     try:
         with write_tx(conn):
@@ -131,9 +162,9 @@ def init_db(path: str | Path, *, seed_dicts: bool = True) -> None:
                 if stmt.strip():
                     conn.execute(stmt)
             ver = get_meta(conn, "schema_version")
-            if ver is None:
-                set_meta(conn, "schema_version", str(SCHEMA_VERSION))
-                ver = str(SCHEMA_VERSION)
+            if ver is None:  # new database: the tables above are v1 — migrate from there
+                set_meta(conn, "schema_version", "1")
+                ver = "1"
             v = int(ver)
             while v < SCHEMA_VERSION:
                 for stmt in MIGRATIONS[v].split(";"):
@@ -283,24 +314,35 @@ def max_seq(conn: sqlite3.Connection) -> int:
 
 def insert_event(conn: sqlite3.Connection, *, ts: str, actor: str | None, type: str,
                  entity_id: str | None, version: int | None, payload: dict,
-                 cmd_id: str | None, result: str | None) -> dict:
+                 cmd_id: str | None, result: str | None, conflicts: list | None = None) -> dict:
+    """Append one event. `conflicts` (of a `partial` result) is stored beside
+    the event — not in its payload, which every client receives."""
     cur = conn.execute(
-        "INSERT INTO events(ts, actor, type, entity_id, version, payload, cmd_id, result) "
-        "VALUES(?,?,?,?,?,?,?,?)",
-        (ts, actor, type, entity_id, version, dumps(payload), cmd_id, result),
+        "INSERT INTO events(ts, actor, type, entity_id, version, payload, cmd_id, result, conflicts) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (ts, actor, type, entity_id, version, dumps(payload), cmd_id, result,
+         dumps(conflicts) if conflicts else None),
     )
     return {"seq": cur.lastrowid, "ts": ts, "actor": actor, "type": type, "entity_id": entity_id,
             "version": version, "cmd_id": cmd_id, "payload": payload}
 
 
-def event_by_cmd_id(conn: sqlite3.Connection, cmd_id: str) -> tuple[dict, str | None] | None:
+def event_by_cmd_id(conn: sqlite3.Connection, cmd_id: str) -> tuple[dict, str | None, list] | None:
+    """(event, result, conflicts) of the command `cmd_id`, or None."""
     row = conn.execute(
-        "SELECT seq, ts, actor, type, entity_id, version, cmd_id, payload, result FROM events WHERE cmd_id=?",
+        "SELECT seq, ts, actor, type, entity_id, version, cmd_id, payload, result, conflicts "
+        "FROM events WHERE cmd_id=?",
         (cmd_id,),
     ).fetchone()
     if not row:
         return None
-    return event_from_row(tuple(row)[:8]), row[8]
+    conflicts: Any = []
+    if row[9]:
+        try:
+            conflicts = json.loads(row[9])
+        except ValueError:  # pragma: no cover - written by dumps()
+            conflicts = []
+    return event_from_row(tuple(row)[:8]), row[8], conflicts if isinstance(conflicts, list) else []
 
 
 def events_since(conn: sqlite3.Connection, since: int, limit: int) -> list[dict]:
@@ -324,6 +366,26 @@ def last_import_seq(conn: sqlite3.Connection) -> int:
         return int(v)
     return int(conn.execute(
         "SELECT COALESCE(MAX(seq), 0) FROM events WHERE type='import.done'").fetchone()[0])
+
+
+def import_base_num(conn: sqlite3.Connection) -> int | None:
+    """First task number the tracker allocated after the latest import (the ids
+    from `import_next_num` on were given out by the tracker, not by the sheet);
+    None if the database was never imported into. Databases imported before
+    this meta key existed: the smallest number created by the tracker since the
+    import, else the current next_task_num."""
+    v = get_meta(conn, "import_next_num")
+    if v is not None:
+        return int(v)
+    after = last_import_seq(conn)
+    if after <= 0:
+        return None
+    nums = [domain.task_num_from_id(r[0]) for r in conn.execute(
+        "SELECT entity_id FROM events WHERE type='task.created' AND seq>?", (after,))]
+    nums = [n for n in nums if n is not None]
+    if nums:
+        return min(nums)
+    return int(get_meta(conn, "next_task_num") or 1)
 
 
 def last_field_changes(conn: sqlite3.Connection, task_id: str,
@@ -380,6 +442,13 @@ def snapshot(path: str | Path) -> tuple[list[dict], dict[str, list[dict]], int]:
         dicts = list_dicts(conn)
         seq = max_seq(conn)
     return tasks, dicts, seq
+
+
+def bootstrap_snapshot(path: str | Path) -> dict:
+    """snapshot() + last_import_seq, all from ONE read transaction."""
+    with read_tx(path) as conn:
+        return {"tasks": list_tasks(conn), "dicts": list_dicts(conn), "seq": max_seq(conn),
+                "last_import_seq": last_import_seq(conn)}
 
 
 BACKUP_MODE = 0o600  # a backup holds all the team's data: owner-only, whatever the umask

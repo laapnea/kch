@@ -25,6 +25,8 @@ Quick start (inside a test module)::
 
 Server: `Server` runs `python -m kch_tracker serve --demo` in a subprocess with a temp
 TRACKER_DATA_DIR (demo data seeded), on 127.0.0.1:<port>; `restart()` keeps port + data.
+`demo=False` without TRACKER_PASSWORD / TRACKER_AUTH_HEADER sets TRACKER_ALLOW_OPEN=1 (the
+tracker refuses a password-less production start otherwise).
 Extra env (e.g. TRACKER_PASSWORD, TRACKER_ADMINS) via `server_factory(env={...})` or a
 module-level `E2E_SERVER_ENV = {...}`.
 
@@ -112,6 +114,10 @@ class Server:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TRACKER_")}
         env.update({"TRACKER_DATA_DIR": str(self.data_dir), "TRACKER_SECRET": "e2e-secret-0123456789",
                     "PYTHONUNBUFFERED": "1"})
+        if not self.demo and not (self.env.get("TRACKER_PASSWORD") or self.env.get("TRACKER_AUTH_HEADER")):
+            # a throwaway password-less test server outside demo mode: the tracker refuses such a start
+            # (exit 2) unless it is explicitly allowed
+            env["TRACKER_ALLOW_OPEN"] = "1"
         env.update(self.env)
         cmd = [sys.executable, "-m", "kch_tracker", "serve", "--host", "127.0.0.1", "--port", str(self.port)]
         if self.demo:

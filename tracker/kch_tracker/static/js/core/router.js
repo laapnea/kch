@@ -34,7 +34,7 @@ import { isTempId } from './reducer.js';
 
 export const DEFAULT_PATH = '/backlog';
 export const SIMPLE_ROUTES = Object.freeze(['backlog', 'kanban', 'gantt', 'stats', 'people', 'feed', 'settings', 'me']);
-export const FILTER_KEYS = Object.freeze(['stream', 'owner', 'status', 'type', 'priority', 'q', 'archived', 'overdue', 'dueWeek', 'quality']);
+export const FILTER_KEYS = Object.freeze(['stream', 'owner', 'status', 'type', 'priority', 'q', 'archived', 'overdue', 'dueWeek', 'closedWeek', 'quality']);
 
 // ─── pure ────────────────────────────────────────────────────────────────────
 

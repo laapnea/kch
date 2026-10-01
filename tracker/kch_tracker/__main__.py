@@ -74,8 +74,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     from .api import create_app
 
+    from .config import check_startup
+
     settings = _settings(args, host=args.host, port=args.port, demo=True if args.demo else None,
                          forwarded_allow_ips=args.forwarded_allow_ips)
+    try:
+        # no password and no SSO outside demo mode → refused unless TRACKER_ALLOW_OPEN=1
+        check_startup(settings)
+    except ValueError as e:
+        raise CliError(str(e)) from None
     app = create_app(settings)
     uvicorn.run(
         app,
@@ -107,17 +114,8 @@ def cmd_import_xlsx(args: argparse.Namespace) -> int:
         parsed = xlsx_io.parse_workbook(src, tz=settings.tz)
     except Exception as e:  # XlsxImportError, zip/XML errors, …
         raise CliError(f"Не удалось прочитать файл Excel: {e}") from None
-    print("Сводка:")
-    _print_json(parsed.summary)
-    if parsed.warnings:
-        print(f"\nПредупреждения ({len(parsed.warnings)}):")
-        for w in parsed.warnings:
-            print(f"  - {w}")
-    if parsed.drift:
-        print(f"\nРасхождения личных листов с «Бэклогом» ({len(parsed.drift)}):")
-        for d in parsed.drift:
-            print(f"  {d.get('task_id')} [{d.get('person')}] {d.get('field')}: "
-                  f"бэклог={d.get('backlog')!r} лист={d.get('sheet')!r}")
+    # a Russian, human-readable report (no JSON / English keys / Python reprs) — xlsx_io.format_import_report
+    print("\n".join(xlsx_io.format_import_report(parsed.summary, parsed.warnings, parsed.drift)))
     if args.dry_run:
         print("\n--dry-run: база не изменена.")
         return 0
@@ -125,7 +123,9 @@ def cmd_import_xlsx(args: argparse.Namespace) -> int:
     with db.read_conn(settings.db_path) as conn:
         existing = db.count_tasks(conn)
     if existing and not args.replace:
-        print(f"\nВ базе уже {existing} задач. Запустите с --replace, чтобы заменить "
+        n10, n100 = existing % 10, existing % 100
+        word = "задача" if n10 == 1 and n100 != 11 else "задачи" if 2 <= n10 <= 4 and not 12 <= n100 <= 14 else "задач"
+        print(f"\nВ базе уже {existing} {word}. Запустите с --replace, чтобы заменить "
               "(сервер должен быть остановлен).", file=sys.stderr)
         return 2
 
@@ -134,7 +134,7 @@ def cmd_import_xlsx(args: argparse.Namespace) -> int:
         return resp
 
     resp = run_offline(settings.db_path, fn)
-    print(f"\nИмпорт выполнен: задач {resp['summary'].get('tasks')}, событие seq={resp['seq']}.")
+    print(f"\nИмпорт выполнен: задач — {resp['summary'].get('tasks')}, номер события {resp['seq']}.")
     for w in resp.get("warnings", []):
         print(f"  - {w}")
     return 0
@@ -246,8 +246,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Exit codes: 0 ok; 1 `check` found problems / backup failed its
-    integrity check; 2 refused (bad settings, missing file or DB, unreadable
-    workbook, DB already has tasks without --replace)."""
+    integrity check; 2 refused (bad settings, `serve` without TRACKER_PASSWORD /
+    TRACKER_AUTH_HEADER outside demo mode and without TRACKER_ALLOW_OPEN=1,
+    missing file or DB, unreadable workbook, DB already has tasks without --replace)."""
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)

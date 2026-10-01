@@ -6,9 +6,14 @@
  *
  *   import * as actions from '../core/actions.js';
  *
- *   createTask(data) → Promise<task|null>        real task after the server accepted it (null on error).
+ *   createTask(data, {draft=false}) → Promise<task|null>   real task after the server accepted it (null on error).
  *        The returned promise has `.tempId` ('tmp-<cmdId>'): the temp task is visible at once, and
  *        openTask(p.tempId) works (the router follows it to the real id). Empty title → toast, null.
+ *        draft: nothing is SENT yet — the task exists on this screen only («Новая задача» that nobody typed into
+ *        must not end up in everybody's table). The first real edit (updateTask on the temp id that changes
+ *        something) sends the create with everything edited so far; discardDraft(tempId) drops an untouched
+ *        one (the peek closed). The promise resolves with the created task, or null when discarded.
+ *   isDraft(id) → boolean;  commitDraft(tempId) → boolean;  discardDraft(tempId) → boolean
  *   updateTask(id, patch, {force=false}) → Promise<{result, conflicts, task, error?}>
  *        result: 'applied'|'partial'|'conflict'|'noop'|'duplicate' (server) | 'queued' (task still being
  *        created: the edit is folded into the queued create command, so it survives a reload) |
@@ -26,8 +31,9 @@
  *   toast(message, {kind:'info'|'success'|'error', action?:{label, onClick}, timeout?}) → id ; dismissToast(id)
  *   login(name, password?) → Promise<{ok:true, me} | {ok:false, error:ApiError, message}>  (starts the session;
  *        a DIFFERENT user than the one of this tab's state → the old outbox is dropped and the state RESET)
- *   logout() → Promise<void>                       (clears this tab's outbox; store.auth → 'unauthenticated';
- *                                                   the other tabs of the browser follow to the login screen)
+ *   logout() → Promise<void>                       (clears this tab's outbox and the device copy of the data
+ *                                                   (snapshot.js); store.auth → 'unauthenticated'; the other tabs
+ *                                                   of the browser follow to the login screen)
  *   discardCommand(cmdId) → boolean                 drop one queued command (the «Отменить изменение» of a stuck one)
  *   getLoginOptions(), getHistory(id), getEvents({since|before, limit})  — re-exported from api.js
  *   exportUrl({archived=true}) → 'api/export.xlsx?archived=1'
@@ -35,15 +41,16 @@
  */
 // NOTE: a command the server refuses is toasted ONCE by the outbox (api.js onDrop, also for commands
 // restored after a reload); the functions below only turn the rejection into their return value.
-import { store, S, pushToast, dismissToast as _dismissToast, setUi } from './store.js';
+import { store, S, pushToast, dismissToast as _dismissToast, setUi, onBootstrap } from './store.js';
 import {
   A, buildUpdateCommand, buildCreateCommand, tempTaskFrom, newCmdId, isTempId, visibleTasks, visibleTask,
 } from './reducer.js';
-import { nextRank, validateField, EDITABLE_FIELDS } from './model.js';
+import { nextRank, validateField, EDITABLE_FIELDS, normalizeField } from './model.js';
 import {
   sendCommand, apiPost, apiUpload, outbox, getHistory, getEvents, getLoginOptions, ApiError,
 } from './api.js';
 import { startSession, stopSession, broadcastAuth } from './sync.js';
+import { snapshots } from './snapshot.js';
 import { errorText, fieldLabel } from '../components/format.js';
 
 export { getHistory, getEvents, getLoginOptions };
@@ -70,7 +77,7 @@ function validatePatch(patch) {
 
 // ─── tasks ───────────────────────────────────────────────────────────────────
 
-export function createTask(data = {}) {
+export function createTask(data = {}, { draft = false } = {}) {
   const d = data && typeof data === 'object' ? data : {};
   const invalid = validatePatch({ ...d, title: d.title });
   if (invalid) {
@@ -84,12 +91,83 @@ export function createTask(data = {}) {
   const cmd = buildCreateCommand(d, { cmdId });
   const temp = tempTaskFrom(d, { cmdId, actor: s.me ? s.me.name : null, rank: nextRank(visibleTasks(s)) });
   dispatch({ type: A.OPTIMISTIC_CREATE, cmdId, task: temp });
+  if (draft) {
+    let resolve;
+    const p = new Promise((r) => { resolve = r; });
+    drafts.set(cmdId, { cmd, temp, resolve });
+    watchDrafts();
+    p.tempId = temp.id;
+    return p;
+  }
   const p = sendCommand(cmd).then(
     (resp) => (resp && resp.task) || visibleTask(getState(), temp.id) || null,
     () => null,
   );
   p.tempId = temp.id;
   return p;
+}
+
+// ─── drafts: «Новая задача» is created on the first real input ───────────────
+
+const drafts = new Map(); // create cmd_id → {cmd, temp, resolve}
+
+function draftOf(id) {
+  for (const [cmdId, d] of drafts) if (d.temp.id === id) return [cmdId, d];
+  return null;
+}
+
+// a re-bootstrap drops pending creates without a queued command: a draft on screen comes back
+let offDraftBoot = null;
+function watchDrafts() {
+  if (drafts.size && !offDraftBoot) {
+    offDraftBoot = onBootstrap((s) => {
+      for (const [cmdId, d] of drafts) {
+        if (!s.pendingCreates[cmdId]) dispatch({ type: A.OPTIMISTIC_CREATE, cmdId, task: d.temp });
+      }
+    });
+  } else if (!drafts.size && offDraftBoot) {
+    offDraftBoot();
+    offDraftBoot = null;
+  }
+}
+
+/** A task opened by «Новая задача» / «Создать» that nothing has been typed into yet (not sent). */
+export function isDraft(id) { return !!draftOf(id); }
+
+/** Send the draft's task.create: its defaults + everything edited on it so far (the overlay of the temp task). */
+export function commitDraft(tempId) {
+  const e = draftOf(tempId);
+  if (!e) return false;
+  const [cmdId, d] = e;
+  drafts.delete(cmdId);
+  watchDrafts();
+  const ov = getState().overlay[tempId] || {};
+  const data = { ...(d.cmd.data || {}) };
+  for (const [f, v] of Object.entries(ov)) if (EDITABLE_FIELDS.includes(f)) data[f] = v.value;
+  const cmd = buildCreateCommand(data, { cmdId });
+  sendCommand(cmd).then(
+    (resp) => d.resolve((resp && resp.task) || visibleTask(getState(), tempId) || null),
+    () => d.resolve(null),
+  );
+  return true;
+}
+
+/** Drop an untouched draft: nothing was sent, nothing is left behind (for anyone). */
+export function discardDraft(tempId) {
+  const e = draftOf(tempId);
+  if (!e) return false;
+  const [cmdId, d] = e;
+  drafts.delete(cmdId);
+  watchDrafts();
+  dispatch({ type: A.CMD_FAILED, cmdId }); // removes the temp task (+ its overlay) — the reducer's rollback path
+  d.resolve(null);
+  return true;
+}
+
+function dropAllDrafts() {
+  for (const d of drafts.values()) d.resolve(null);
+  drafts.clear();
+  watchDrafts();
 }
 
 /**
@@ -129,6 +207,16 @@ export function updateTask(id, patch, { force = false } = {}) {
   const s = getState();
   const realId = isTempId(id) && s.idMap[id] ? s.idMap[id] : id;
   const cmdId = newCmdId();
+  if (isTempId(realId) && isDraft(realId)) {
+    // the first REAL input into a draft sends the create (with it); re-typing the placeholder is not one
+    const cur = visibleTask(s, realId);
+    const real = Object.keys(patch || {}).some((f) => EDITABLE_FIELDS.includes(f)
+      && normalizeField(f, patch[f]) !== normalizeField(f, cur ? cur[f] : null));
+    if (!real) return Promise.resolve({ result: 'noop', conflicts: [], task: cur });
+    dispatch({ type: A.OPTIMISTIC_UPDATE, id: realId, patch, cmdId });
+    commitDraft(realId);
+    return Promise.resolve({ result: 'queued', conflicts: [], task: visibleTask(getState(), realId) });
+  }
   if (isTempId(realId)) {
     // the create is still pending: overlay the temp task (the reducer turns it into an update if the
     // create is already being sent) and fold the edit into the queued create command itself
@@ -237,8 +325,12 @@ export async function login(name, password) {
       // another person on this device: nothing of the previous session may survive — above all not the
       // previous user's queued commands, which would otherwise be sent under the NEW user's cookie
       outbox.clear();
+      dropAllDrafts();
       dispatch({ type: A.RESET });
     }
+    // the offline copy of the data belongs to one person: another login on this device drops it
+    const copyOf = snapshots.lastUser();
+    if (copyOf && who && copyOf !== who) await snapshots.clear();
     if (me) dispatch({ type: A.ME, me });
     broadcastAuth('login', who);
     const ok = await startSession();
@@ -254,6 +346,8 @@ export async function login(name, password) {
 
 export async function logout() {
   stopSession({ clearOutbox: true });
+  dropAllDrafts();
+  snapshots.clear(); // the device copy of the data (offline start) leaves with the person
   try { await apiPost('api/logout', {}, { auth: false, timeout: 10000 }); } catch (e) { /* offline: the cookie stays; login screen anyway */ }
   dispatch({ type: A.RESET });
   dispatch({ type: S.AUTH, auth: 'unauthenticated' });

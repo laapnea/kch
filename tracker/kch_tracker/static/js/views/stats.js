@@ -10,8 +10,9 @@
  * Page 📊 «Статистика» (+ muted description) →
  *   filter pills (URL-synced, like the database): «Стрим ▾», «Ответственный ▾» (FilterMenu checklists), «С архивом»
  *   (toggle → ?archived=show), «Сбросить»; every block below re-renders against the same slice;
- *   stat cards (.stats-grid .stat-card[data-stat]) — «Всего активных» (the hero), В работе, Blocked, Review,
- *   Просрочено, Дедлайн ≤ 7 дн., Закрыто за неделю — each a link to the table filtered the same way;
+ *   stat cards (.stats-grid .stat-card[data-stat]) — «Всего активных» (the hero), В работе, Заблокировано, На ревью,
+ *   Просрочено, Дедлайн ≤ 7 дн., Закрыто за неделю — one Russian vocabulary (the status names stay in the tags and
+ *   in the card's title); each a link to the table filtered the same way (Закрыто → the exact closedWeek filter);
  *   H2 sections (each chart with a «Диаграмма | Таблица» toggle, remembered per viewer):
  *     «Задачи по статусам»        horizontal bars, one hue, value at the tip, status tags as labels
  *     «Стримы × статусы»          stacked bars (validated categorical palette in status dictionary order) ⇄ heat table
@@ -27,7 +28,7 @@
  *   scopeTasks(tasks, scope, dicts, today) → {list, includeArchived}
  *   tableHref(scope, patch={}, sort=null) → '#/backlog?…' (the stats scope + filter patch + sort)
  *   statusGroups(byStatus, dicts) → {open, final, progress, blocked, review}   status values (NONE included in open)
- *   statCards(stats, {scope, dicts, today, live}) → [{key, label, value, sub, href, color, hero}]
+ *   statCards(stats, {scope, dicts, today, live}) → [{key, label, value, sub, href, color, hero, title?}]
  *   qualityRows(stats, scope) → [{key, label, hint, value, href}]
  */
 import { html, useMemo, useState, useRef, useEffect } from '../lib/h.js';
@@ -114,6 +115,10 @@ function weekStartText(today) {
   return `${WEEKDAYS_SHORT_RU[weekdayIndex(mon)]} ${weekLabel(mon)}`;
 }
 
+function statusTitle(values) {
+  return values.length ? `${values.length > 1 ? 'Статусы' : 'Статус'}: ${values.join(', ')}` : undefined;
+}
+
 /** The KPI cards (order = reading order; the first one is the hero). `live` = the tasks the counts are over. */
 export function statCards(stats, { scope, dicts, today, live = [] }) {
   const g = statusGroups(stats.byStatus, dicts);
@@ -124,7 +129,6 @@ export function statCards(stats, { scope, dicts, today, live = [] }) {
   const review = byRole('review');
   const od = stats.lists.overdue[0];
   const dw = stats.lists.dueWeek[0];
-  const withArch = { ...scope, archived: scope.archived === 'hide' ? 'show' : scope.archived };
   return [
     {
       key: 'active', hero: true, color: 'default', label: 'Всего активных', value: stats.active,
@@ -132,15 +136,15 @@ export function statCards(stats, { scope, dicts, today, live = [] }) {
       href: tableHref(scope, { status: g.open }),
     },
     {
-      key: 'inProgress', color: colorOf(dicts, g.progress, 'blue'), label: 'В работе', value: k.inProgress,
+      key: 'inProgress', color: colorOf(dicts, g.progress, 'blue'), label: STAT_LABELS.inProgress, value: k.inProgress, title: statusTitle(g.progress),
       sub: `${shareText(k.inProgress, stats.active)} активных`, href: tableHref(scope, { status: g.progress }),
     },
     {
-      key: 'blocked', color: colorOf(dicts, g.blocked, 'red'), label: 'Blocked', value: k.blocked,
+      key: 'blocked', color: colorOf(dicts, g.blocked, 'red'), label: STAT_LABELS.blocked, value: k.blocked, title: statusTitle(g.blocked),
       sub: k.blocked ? idsText(blocked) : 'блокеров нет', href: tableHref(scope, { status: g.blocked }),
     },
     {
-      key: 'review', color: colorOf(dicts, g.review, 'yellow'), label: 'Review', value: k.review,
+      key: 'review', color: colorOf(dicts, g.review, 'yellow'), label: STAT_LABELS.review, value: k.review, title: statusTitle(g.review),
       sub: !k.review ? 'на ревью пусто' : k.review <= 3 ? idsText(review) : `${shareText(k.review, stats.active)} активных`,
       href: tableHref(scope, { status: g.review }),
     },
@@ -156,7 +160,8 @@ export function statCards(stats, { scope, dicts, today, live = [] }) {
     {
       key: 'closedThisWeek', color: 'green', label: 'Закрыто за неделю', value: k.closedThisWeek,
       sub: `с ${weekStartText(today)} · создано ${k.createdThisWeek}`,
-      href: tableHref(withArch, { status: g.final }, '-closed_at'),
+      // the exact filter (closed since Monday, the page's archive mode) — the table shows the same N tasks
+      href: tableHref(scope, { closedWeek: true }, '-closed_at'),
     },
   ];
 }
@@ -199,7 +204,7 @@ function useBump(value) {
 function StatCard({ card }) {
   const bump = useBump(card.value);
   const cls = ['stat-card', 'stat-card--' + card.color, card.hero && 'stat-card--hero', bump && 'is-bumped'].filter(Boolean).join(' ');
-  return html`<a class=${cls} href=${card.href} data-stat=${card.key}
+  return html`<a class=${cls} href=${card.href} data-stat=${card.key} title=${card.title}
     aria-label=${`${card.label}: ${card.value}. ${card.sub}. Открыть в таблице`}>
     <div class="stat-label"><span class="stat-dot" aria-hidden="true"></span>${card.label}</div>
     <div class="stat-value" key=${bump}>${card.value}</div>
@@ -303,8 +308,13 @@ function MatrixSection({ stats, scope, dicts }) {
     })),
   }));
   const series = statuses.map((st) => ({ key: st, text: labelOf(st), slot: slotOf(st) }));
-  const legend = series.map((s) => ({ key: s.key, color: slotVar(s.slot), label: html`<${StatusLabel} value=${s.key} />` }));
-  const note = `${ss.streams.length} ${plural(ss.streams.length, ['стрим', 'стрима', 'стримов'])} · цвет — статус, длина — число задач`;
+  // ONE colour key per status: the chart colour + the plain name. (A status TAG here showed a second, different
+  // colour — the grey «Backlog» tag next to a purple swatch; the validated palette cannot give grey statuses a grey
+  // mark, UX review #11.) The other statuses keep their tag's hue family (blue / red / yellow / green).
+  const legend = series.map((s) => ({
+    key: s.key, color: slotVar(s.slot), label: html`<span class=${'viz-legend-name' + (s.key === NONE ? ' stats-none' : '')}>${s.text}</span>`,
+  }));
+  const note = `${ss.streams.length} ${plural(ss.streams.length, ['стрим', 'стрима', 'стримов'])} · цвет полосы — статус по легенде, длина — число задач`;
   return html`<${Section} id="stats-matrix" title="Стримы × статусы" note=${note}
     toggle=${html`<${ViewToggle} value=${mode} onChange=${setMode} label="Стримы × статусы: вид" />`}>
     ${!rows.length ? html`<p class="stats-note">Нет задач.</p>` : mode === 'chart'

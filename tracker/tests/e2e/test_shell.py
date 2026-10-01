@@ -638,6 +638,9 @@ def test_create_opens_the_peek_with_the_title_selected(server, user):
     page.locator(".db-toolbar .btn-new-caret").click()
     page.get_by_role("menuitem", name="Задача в моём стриме").click()
     page.wait_for_selector(".peek", timeout=5000)
+    page.wait_for_function("() => document.activeElement && document.activeElement.matches('.peek textarea.peek-title')", timeout=3000)
+    page.keyboard.type("Задача в моём стриме")      # a draft is saved with the first real input
+    page.keyboard.press("Enter")
     page.wait_for_function("() => /task=T-/.test(location.hash)", timeout=10000)
     tid = page.evaluate("() => new URLSearchParams(location.hash.split('?')[1]).get('task')")
     assert api.task(tid)["owner"] == "Аида"

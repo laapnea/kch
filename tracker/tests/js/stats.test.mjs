@@ -145,9 +145,13 @@ test('kpi: roles, overdue/dueWeek/dueSoon, closed/created this week', () => {
     assert.equal(s.kpi.overdue, 2);
     assert.equal(s.kpi.dueWeek, 2);
     assert.equal(s.kpi.dueSoon, 1);
-    // closed this week: T2 (29.09) + archived T8 (28.09) — history counts archived
-    assert.equal(s.kpi.closedThisWeek, 2);
-    assert.equal(s.kpi.createdThisWeek, 1);
+    // closed this week: T2 (29.09); the archived T8 (28.09) only «С архивом» — the card equals its drill-down
+    // (model.applyFilters({closedWeek})), the weekly flow chart below keeps counting history
+    assert.equal(s.kpi.closedThisWeek, 1);
+    assert.equal(s.kpi.createdThisWeek, 0);   // the only task created this week (T8) is archived
+    const withArchive = computeStats(TASKS, DICTS, TODAY, { includeArchived: true });
+    assert.equal(withArchive.kpi.closedThisWeek, 2);
+    assert.equal(withArchive.kpi.createdThisWeek, 1);
     assert.deepEqual(s.lists.overdue.map((t) => t.deadline), ['2026-09-05', '2026-09-29']);
     assert.deepEqual(s.lists.dueWeek.map((t) => t.deadline), ['2026-09-30', '2026-10-07']);
   });

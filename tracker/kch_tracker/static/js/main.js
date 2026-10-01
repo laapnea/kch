@@ -9,7 +9,8 @@
  *      installDocumentTheme). The era is NOT put on <html data-era>: that would restyle the whole app
  *      (page font, link accents) — only person pages carry data-era (NOTION.md §5),
  *   3. hash router, presence "viewing" ← ?task=,
- *   4. sync.startSession(): api/me → 401 → LoginView; else bootstrap → replay outbox → stream,
+ *   4. sync.startSession(): api/me → 401 → LoginView; else bootstrap → replay outbox → stream; no answer →
+ *      the data this device saved last (core/snapshot.js; installSnapshotSaver keeps it fresh) with a banner,
  *   5. render <Root/> into #app: store.auth 'unauthenticated' → LoginView (views/login.js, default
  *      export; built-in fallback form if missing), data loaded → App (components/app.js, default or
  *      named `App`; built-in minimal fallback if missing), otherwise a splash («Загрузка…» / offline
@@ -18,12 +19,14 @@
  * Nothing here is needed by views: they use store/actions/router directly.
  */
 import { html, render, useState, useEffect, useErrorBoundary } from './lib/h.js';
-import { useStore, useConn, useTasks, useMe } from './core/store.js';
+import { store, useStore, useConn, useTasks, useMe } from './core/store.js';
 import { startSession, setViewing, retryNow } from './core/sync.js';
 import { startRouter, subscribeRoute, getRoute } from './core/router.js';
 import { ApiError, OUTBOX_KEY } from './core/api.js';
 import * as actions from './core/actions.js';
-import { errorText, pendingText } from './components/format.js';
+import { errorText, pendingText, pendingSavedText } from './components/format.js';
+import { installSnapshotSaver } from './core/snapshot.js';
+import { installDictRenameWatcher } from './core/dict-renames.js';
 import { installDocumentTheme } from './components/theme.js';
 
 // ─── fatal error overlay ─────────────────────────────────────────────────────
@@ -211,7 +214,7 @@ function Splash() {
   return html`<div class="kch-splash" role="status" aria-live="polite" aria-busy=${offline ? 'false' : 'true'}>
     <div class="kch-splash-logo emoji" aria-hidden="true">📋</div>
     <p>${offline ? (boot.message || 'Нет связи с сервером. Повторяем…') : 'Загрузка…'}</p>
-    ${queued ? html`<p class="kch-splash-queued">${pendingText(queued)} — они сохранены на этом устройстве и уйдут, когда связь вернётся.</p>` : null}
+    ${queued ? html`<p class="kch-splash-queued">${pendingSavedText(queued)}</p>` : null}
     ${offline ? html`<button type="button" class="btn" onClick=${() => { retryNow(); startSession(); }}>Повторить</button>` : null}
   </div>`;
 }
@@ -246,6 +249,8 @@ export function boot() {
     document.body.append(root);
   }
   render(html`<${Root} />`, root);
+  installSnapshotSaver({ store }); // the device copy for an offline start (core/snapshot.js)
+  installDictRenameWatcher();      // a renamed dictionary value keeps URL filters / person links working
   startSession();
   registerServiceWorker();
 }

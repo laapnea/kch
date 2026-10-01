@@ -10,8 +10,9 @@
  * - «Без сроков» = empty «Начало» (start_date), exactly like the sheet;
  * - «Дедлайн раньше конца» / «Конец раньше начала» need both dates set;
  * - «В архиве» counts ALL archived tasks (independent of includeArchived).
- * Flow metrics that the sheet does not have (kpi.closedThisWeek, weekly) are about history,
- * so they count archived tasks too (archiving a finished task must not erase throughput).
+ * The weekly flow chart is about history, so it counts archived tasks too (archiving a finished task must not
+ * erase throughput); kpi.closedThisWeek / createdThisWeek follow the page scope like every other card (archived
+ * only with includeArchived) — «Закрыто за неделю» equals its drill-down, model.applyFilters({closedWeek}).
  *
  * ── Public API ──────────────────────────────────────────────────────────────
  * computeStats(tasks, dicts, today?, {includeArchived=false, weeks=12}) → {
@@ -236,18 +237,21 @@ export function computeStats(tasks, dicts, today, opts) {
     return i >= 0 && i < nWeeks ? i : -1;
   };
   for (const t of all) {
+    // the weekly chart is history (archived included, the chart says so); the KPI card counts what the page
+    // counts — archived only with «С архивом» — so it equals its drill-down (filter closedWeek)
+    const inScope = includeArchived || !t.archived;
     const cn = dayNumberOfTimestamp(t.created_at);
     if (cn !== null && cn <= todayN) {
       const i = weekIndex(cn);
       if (i >= 0) weekly[i].created++;
-      if (cn >= weekStartN) kpi.createdThisWeek++;
+      if (cn >= weekStartN && inScope) kpi.createdThisWeek++;
     }
     if (t.closed_at && flags.get(t).final) {
       const xn = dayNumberOfTimestamp(t.closed_at);
       if (xn !== null && xn <= todayN) {
         const i = weekIndex(xn);
         if (i >= 0) weekly[i].closed++;
-        if (xn >= weekStartN) kpi.closedThisWeek++;
+        if (xn >= weekStartN && inScope) kpi.closedThisWeek++;
       }
     }
   }

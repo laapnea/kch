@@ -30,6 +30,8 @@
 .feed-target { color: var(--text); text-align: left; }
 .feed-target-id { color: var(--text-muted); font-weight: 400; }
 .feed-target--gone { text-decoration: line-through; text-decoration-color: var(--text-faint); color: var(--text-muted); cursor: default; }
+/* an event from before the latest import: the id then named another task — muted, not a link, not struck through */
+.feed-target--stale { text-decoration: none; }
 .feed-line .feed-time { display: inline-block; margin-left: 2px; }
 
 .feed-changes { gap: 4px; margin-top: 6px; }

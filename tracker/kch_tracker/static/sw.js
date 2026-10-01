@@ -24,7 +24,7 @@
 /* eslint-env serviceworker */
 'use strict';
 
-const VERSION = '1.1.0-notion-2';
+const VERSION = '1.1.0-notion-4';
 const PREFIX = 'kch-shell-';
 const CACHE = PREFIX + VERSION;
 const NETWORK_TIMEOUT_MS = 4000;
@@ -67,10 +67,13 @@ const SHELL = [
   'js/core/router.js',
   'js/core/actions.js',
   'js/core/notion.js',
+  'js/core/snapshot.js',
+  'js/core/dict-renames.js',
   'js/components/app.js',
   'js/components/icons.js',
   'js/components/ui-icons.js',
   'js/components/format.js',
+  'js/components/offline-banner.js',
   'js/views/index.js',
   'js/views/people.js',
   'js/views/backlog.js',
@@ -86,6 +89,7 @@ const SHELL = [
   'js/views/kanban-helpers.js',
   'js/views/gantt-helpers.js',
   'js/views/feed-helpers.js',
+  'js/views/feed-groups.js',
   'js/lib/css.js',
   'vendor/preact.module.js',
   'vendor/hooks.module.js',

@@ -236,7 +236,7 @@ test('statCards: numbers are computeStats numbers; links reproduce them in the t
   assert.equal(by.overdue.sub, 'самая давняя — 1 дн.');
   assert.equal(by.dueWeek.value, 2);
   assert.equal(by.dueWeek.sub, 'ближайший: через 2 дн.');
-  assert.equal(by.closedThisWeek.value, 2, 'archived closures count as flow');
+  assert.equal(by.closedThisWeek.value, 1, 'archived closures only «С архивом» (like every other card)');
   assert.equal(by.closedThisWeek.sub, 'с пн 28' + NBSP + 'сен · создано 0');
   assert.equal(by.blocked.color, 'red');
   assert.equal(by.closedThisWeek.color, 'green');
@@ -249,8 +249,21 @@ test('statCards: numbers are computeStats numbers; links reproduce them in the t
   assert.deepEqual(f(by.dueWeek.href).status, []);
   assert.equal(applyFilters(TASKS, f(by.dueWeek.href), DICTS, TODAY).length, by.dueWeek.value, 'the link reproduces the number');
   assert.equal(new URLSearchParams(by.closedThisWeek.href.split('?')[1]).get('sort'), '-closed_at');
-  assert.equal(f(by.closedThisWeek.href).archived, 'show');
-  assert.deepEqual(f(by.closedThisWeek.href).status, ['Done', 'Cancelled']);
+  // the exact filter (closed since Monday, the page's archive mode) — the table shows the same N tasks
+  assert.equal(f(by.closedThisWeek.href).closedWeek, true);
+  assert.equal(f(by.closedThisWeek.href).archived, 'hide');
+  assert.deepEqual(f(by.closedThisWeek.href).status, []);
+  assert.equal(applyFilters(TASKS, f(by.closedThisWeek.href), DICTS, TODAY).length, by.closedThisWeek.value, 'the link reproduces the number');
+  // «С архивом»: the card and its link both count the archived closure
+  const scopeA = statsScope({ ...emptyFilters(), archived: 'show' });
+  const sa = scopeTasks(TASKS, scopeA, DICTS, TODAY);
+  const ca = Object.fromEntries(statCards(computeStats(sa.list, DICTS, TODAY, { includeArchived: sa.includeArchived }),
+    { scope: scopeA, dicts: DICTS, today: TODAY, live: sa.list }).map((c) => [c.key, c]));
+  assert.equal(ca.closedThisWeek.value, 2);
+  assert.equal(applyFilters(TASKS, f(ca.closedThisWeek.href), DICTS, TODAY).length, 2);
+  // one Russian vocabulary on the cards; the status names are in the card's title
+  assert.deepEqual([by.inProgress.label, by.blocked.label, by.review.label], ['В работе', 'Заблокировано', 'На ревью']);
+  assert.equal(by.blocked.title, 'Статус: Blocked');
   // nothing to report → friendly sub lines
   const empty = computeStats([], DICTS, TODAY);
   const e = Object.fromEntries(statCards(empty, { scope, dicts: DICTS, today: TODAY }).map((c) => [c.key, c]));

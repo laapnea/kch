@@ -71,6 +71,16 @@ else
   echo "    уже есть — не трогаю"
 fi
 
+# Трекер не стартует без пароля команды / SSO-заголовка (код 2), если это не
+# разрешено явно (TRACKER_ALLOW_OPEN=1) и не демо-режим. Проверяем заранее,
+# чтобы не запускать сервис, который сразу откажется работать.
+access_configured() {
+  grep -Eq '^[[:space:]]*(TRACKER_PASSWORD|TRACKER_AUTH_HEADER)=[^[:space:]#]' "$1" \
+    || grep -Eiq '^[[:space:]]*(TRACKER_ALLOW_OPEN|TRACKER_DEMO)=(1|true|yes|on)[[:space:]]*$' "$1"
+}
+ACCESS_OK=1
+access_configured "$ETC_DIR/kch-tracker.env" || ACCESS_OK=0
+
 if [ "$INSTALL_SYSTEMD" = 1 ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   echo "==> systemd"
   sed -e "s#/opt/kch-tracker/venv#$PREFIX/venv#g" \
@@ -80,9 +90,14 @@ if [ "$INSTALL_SYSTEMD" = 1 ] && command -v systemctl >/dev/null 2>&1 && [ -d /r
       "$SRC/deploy/kch-tracker.service" > /etc/systemd/system/kch-tracker.service
   systemctl daemon-reload
   systemctl enable kch-tracker >/dev/null
-  systemctl restart kch-tracker
-  sleep 2
-  systemctl --no-pager --lines=5 status kch-tracker || true
+  if [ "$ACCESS_OK" = 1 ]; then
+    systemctl restart kch-tracker
+    sleep 2
+    systemctl --no-pager --lines=5 status kch-tracker || true
+  else
+    echo "    НЕ запускаю: в $ETC_DIR/kch-tracker.env не задан TRACKER_PASSWORD (или TRACKER_AUTH_HEADER)."
+    echo "    Задайте его и выполните: sudo systemctl restart kch-tracker"
+  fi
 else
   echo "==> systemd не найден — запуск вручную:"
   echo "    sudo -u $APP_USER env TRACKER_DATA_DIR=$DATA_DIR $PREFIX/venv/bin/python -m kch_tracker serve"
@@ -102,7 +117,8 @@ fi
 cat <<EOF
 
 Готово. Дальше:
-  1) sudo nano $ETC_DIR/kch-tracker.env   (пароль, админы) → sudo systemctl restart kch-tracker
+  1) sudo nano $ETC_DIR/kch-tracker.env   (TRACKER_PASSWORD — обязательно, админы) → sudo systemctl restart kch-tracker
+     без пароля/SSO трекер не стартует (код 2, объяснение: journalctl -u kch-tracker)
   2) перенос из Google-таблицы (сервис остановлен):
        sudo systemctl stop kch-tracker
        sudo -u $APP_USER $PREFIX/venv/bin/python -m kch_tracker --data-dir $DATA_DIR import-xlsx /path/Backlog.xlsx

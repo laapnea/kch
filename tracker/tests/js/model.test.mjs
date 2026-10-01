@@ -372,10 +372,11 @@ test('applyFilters: dueWeek = open tasks with today ≤ deadline ≤ today+7 (th
 test('filtersToParams / paramsToFilters round-trip', () => {
   const f = {
     stream: ['Альфа', 'Бета, с запятой', '__none__'], owner: ['Аня'], status: [], type: [], priority: [],
-    q: 'отчёт', archived: 'only', overdue: true, dueWeek: true, quality: 'no_dates',
+    q: 'отчёт', archived: 'only', overdue: true, dueWeek: true, closedWeek: true, quality: 'no_dates',
   };
   const p = M.filtersToParams(f);
   assert.equal(p.get('dueWeek'), '1');
+  assert.equal(p.get('closedWeek'), '1');
   assert.equal(p.get('owner'), 'Аня');
   assert.equal(p.get('archived'), 'only');
   assert.equal(p.get('overdue'), '1');

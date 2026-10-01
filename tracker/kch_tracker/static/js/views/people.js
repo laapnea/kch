@@ -27,7 +27,7 @@ function PersonCard({ card }) {
   const online = useOnline(card.name);
   const st = eraStyle(card.era);
   const aria = `${card.name}${card.me ? ' (вы)' : ''}: ${pluralize(card.active, ['активная задача', 'активные задачи', 'активных задач'])}, `
-    + `просрочено ${card.overdue}, на этой неделе ${card.week}`;
+    + `просрочено ${card.overdue}, с дедлайном в ближайшие 7 дней ${card.week}`;
   return html`<${ThemeScope} era=${card.era} as="a" class="gallery-card kt-person-card" href=${personHref(card.name)}
       data-person=${card.name} aria-label=${aria}>
     <div class="gallery-card-cover"></div>
@@ -38,7 +38,7 @@ function PersonCard({ card }) {
       <div class="gallery-card-meta kt-card-counts">
         <span data-count="active"><b>${card.active}</b> ${plural(card.active, ['активная', 'активных', 'активных'])}</span>
         <span data-count="overdue" class=${card.overdue ? 'text--red' : ''}><b>${card.overdue}</b> ${plural(card.overdue, ['просрочена', 'просрочены', 'просрочено'])}</span>
-        <span data-count="week" title="Дедлайн в ближайшие 7 дней"><b>${card.week}</b> на этой неделе</span>
+        <span data-count="week" title="Дедлайн в ближайшие 7 дней (как «Дедлайн ≤ 7 дн.» в статистике)"><b>${card.week}</b> с дедлайном ≤ 7 дн.</span>
       </div>
       <div class="gallery-card-props">
         <span class=${'tag tag--sm tag--' + st.accent}>${st.short || st.label}</span>

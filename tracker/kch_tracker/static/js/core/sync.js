@@ -10,6 +10,10 @@
  *       → restore + flush the persisted outbox → open the stream → presence heartbeat → store.boot.phase
  *       = 'ready', auth = 'authenticated'. Network errors / 5xx are retried with backoff (1 s → 30 s) while
  *       store.boot = {phase:'offline', message, attempt}. Idempotent while a session is running.
+ *       Offline start: when api/me / api/bootstrap fail (or do not answer within SNAPSHOT_GRACE_MS), the data this
+ *       device saved last (core/snapshot.js, IndexedDB) is shown at once — BOOTSTRAP from the copy, auth
+ *       'authenticated', conn 'offline', the persisted outbox restored on top; markSnapshotShown() drives the
+ *       offline banner. The retries go on; the first live bootstrap replaces the copy (overlay & outbox kept).
  *   stopSession({clearOutbox=false, leave=true}) — closes the stream, stops timers, pauses the outbox.
  *       Called automatically when store.auth becomes 'unauthenticated' (the outbox is kept for the
  *       next login of the same user).
@@ -36,6 +40,7 @@
 import { store, S, setUi } from './store.js';
 import { A } from './reducer.js';
 import { apiGet, apiPost, outbox, backoffDelay, JSON_TYPE } from './api.js';
+import { snapshots, snapshotBootData, markSnapshotShown } from './snapshot.js';
 
 export const POLL_INTERVAL_MS = 3000;
 export const SSE_RETRY_WHILE_POLLING_MS = 60000;
@@ -47,6 +52,8 @@ export const TX_BATCH_MS = 16;
 export const EVENTS_PAGE = 1000;
 export const CLIENT_ID_KEY = 'kch_client_id';
 export const AUTH_EVENT_KEY = 'kch_auth_event';
+/** A boot whose api/me + api/bootstrap has not answered for this long shows the device copy (snapshot.js). */
+export const SNAPSHOT_GRACE_MS = 3000;
 
 // ─── pure helpers ────────────────────────────────────────────────────────────
 
@@ -129,11 +136,15 @@ const st = {
   reconnectAfterResync: false,
   viewing: null,
   heartbeatTimer: null,
+  heartbeatRetry: null, // one delayed heartbeat after a 429
   hiddenAt: null,
   listenersOn: false,
-  counters: { bootstraps: 0, resyncs: 0, hardResyncs: 0, sseOpens: 0, hellos: 0, polls: 0, errors: 0, logouts: 0 },
+  counters: { bootstraps: 0, resyncs: 0, hardResyncs: 0, sseOpens: 0, hellos: 0, polls: 0, errors: 0, logouts: 0, snapshots: 0 },
   lastHelloAt: null,
   lastEventAt: null,
+  snapTimer: null,    // SNAPSHOT_GRACE_MS: show the device copy while the server does not answer
+  snapTried: false,
+  fromSnapshot: null, // user whose device copy is on screen (until the live bootstrap replaces it)
 };
 
 function clearTimer(name) {
@@ -363,7 +374,7 @@ async function poll() {
 // ─── bootstrap / resync ──────────────────────────────────────────────────────
 
 /** Retry `fn` on network errors / 5xx / 408 / 429 with backoff while the session generation holds. */
-async function withRetry(fn, gen, { boot = false } = {}) {
+async function withRetry(fn, gen, { boot = false, onFail = null } = {}) {
   let attempt = 0;
   for (;;) {
     try {
@@ -379,6 +390,7 @@ async function withRetry(fn, gen, { boot = false } = {}) {
           message: s === 0 ? 'Нет связи с сервером. Повторяем…' : 'Сервер временно недоступен. Повторяем…',
         });
       }
+      if (onFail) onFail(err);
       await waitRetry(backoffDelay(attempt), gen);
       if (gen !== st.gen) throw err;
     }
@@ -488,11 +500,20 @@ export function resync({ hard = false } = {}) {
 
 function sendHeartbeat() {
   if (!st.active || !st.clientId) return;
+  clearTimer('heartbeatRetry');
+  const gen = st.gen;
   apiPost('api/presence', { client_id: st.clientId, viewing: st.viewing }, { timeout: 15000 })
     .then((r) => {
       if (r && r.presence && Array.isArray(r.presence.users) && st.active) dispatch({ type: A.PRESENCE, users: r.presence.users });
     })
-    .catch(() => { /* best effort */ });
+    .catch((e) => {
+      // 429: heartbeats too frequent (fast peek browsing) — send the LATEST state once the server allows it,
+      // so the «viewing» others see does not stay stale until the next 30 s beat; anything else: best effort
+      if (e && e.status === 429 && st.active && gen === st.gen && !st.heartbeatRetry) {
+        const secs = Math.min(30, Math.max(1, Number(e.details && e.details.retry_after) || 1));
+        st.heartbeatRetry = setTimeout(() => { st.heartbeatRetry = null; sendHeartbeat(); }, secs * 1000);
+      }
+    });
 }
 
 function startHeartbeat() {
@@ -601,6 +622,35 @@ function watchStore() {
   });
 }
 
+// ─── the device copy (offline start) ─────────────────────────────────────────
+
+/**
+ * The server does not answer while the app starts: show the snapshot this device saved last (snapshot.js) —
+ * the tasks, dictionaries and «me» of the last live session, with the outbox's queued edits on top — instead
+ * of a splash. The session keeps retrying; the first live bootstrap replaces the copy (overlay & outbox kept).
+ * Only once per start, never over live data, never someone else's copy.
+ */
+async function showDeviceCopy(gen) {
+  if (st.snapTried || gen !== st.gen || getState().loaded) return;
+  st.snapTried = true;
+  let snap = null;
+  try { snap = await snapshots.loadLast(); } catch (e) { snap = null; }
+  const s = getState();
+  if (!snap || gen !== st.gen || s.loaded || s.auth === 'unauthenticated') return;
+  if (s.me && s.me.name !== snap.user) return; // api/me already said who this is
+  const data = snapshotBootData(snap);
+  st.fromSnapshot = snap.user;
+  st.counters.snapshots += 1;
+  if (!s.me) dispatch({ type: A.ME, me: data.me });
+  dispatch({ type: A.BOOTSTRAP, data });
+  if (!st.active) setConn('offline');
+  if (s.auth !== 'authenticated') dispatch({ type: S.AUTH, auth: 'authenticated' });
+  markSnapshotShown({ user: snap.user, savedAt: snap.savedAt });
+  // queued edits of this person (persisted outbox) show on top of the copy; new ones queue behind them
+  outbox.restore(snap.user);
+  outbox.resume();
+}
+
 // ─── session ─────────────────────────────────────────────────────────────────
 
 /** Start (or join) a session; see the header. Resolves true when ready, false when a login is needed. */
@@ -611,11 +661,18 @@ export function startSession() {
   if (!st.clientId) st.clientId = loadClientId();
   const gen = ++st.gen;
   dispatch({ type: S.BOOT, phase: 'loading' });
+  // no answer (offline, a hanging VPN, the server restarting): show the data this device saw last
+  st.snapTried = false;
+  const deviceCopy = () => { showDeviceCopy(gen); };
+  clearTimer('snapTimer');
+  if (!getState().loaded) {
+    st.snapTimer = setTimeout(() => { st.snapTimer = null; deviceCopy(); }, isOffline() ? 0 : SNAPSHOT_GRACE_MS);
+  }
   st.starting = (async () => {
     try {
       let me;
       try {
-        me = await withRetry(() => apiGet('api/me', { timeout: 15000 }), gen, { boot: true });
+        me = await withRetry(() => apiGet('api/me', { timeout: 15000 }), gen, { boot: true, onFail: deviceCopy });
       } catch (err) {
         if (gen !== st.gen) return false;
         if (err && err.status === 401) {
@@ -626,14 +683,21 @@ export function startSession() {
         throw err;
       }
       if (gen !== st.gen) return false;
+      if (st.fromSnapshot && me && st.fromSnapshot !== me.name) {
+        // the cookie belongs to someone else than the device copy on screen: drop that copy at once
+        dispatch({ type: A.RESET });
+        st.fromSnapshot = null;
+        markSnapshotShown(null);
+      }
       dispatch({ type: A.ME, me });
       dispatch({ type: S.AUTH, auth: 'authenticated' });
       st.active = true; // from here on 401s stop the session through the watcher
       st.mode = 'sse';
       st.failures = [];
       addListeners();
-      await withRetry(() => bootstrap({ gen }), gen, { boot: true });
+      await withRetry(() => bootstrap({ gen }), gen, { boot: true, onFail: deviceCopy });
       if (gen !== st.gen) return false;
+      clearTimer('snapTimer');
       const name = (getState().me && getState().me.name) || me.name;
       outbox.restore(name);
       outbox.resume();
@@ -642,6 +706,8 @@ export function startSession() {
       if (getState().ui && getState().ui.lastVisitSeq == null) {
         setUi({ lastVisitSeq: getState().seq }); // first visit on this device: nothing is "unread" yet
       }
+      st.fromSnapshot = null;
+      markSnapshotShown(null);
       dispatch({ type: S.BOOT, phase: 'ready' });
       return true;
     } catch (err) {
@@ -669,7 +735,9 @@ export function stopSession({ clearOutbox = false, leave = true } = {}) {
   st.active = false;
   st.starting = null;
   closeES();
-  for (const t of ['reconnectTimer', 'pollTimer', 'probeTimer', 'txTimer']) clearTimer(t);
+  for (const t of ['reconnectTimer', 'pollTimer', 'probeTimer', 'txTimer', 'heartbeatRetry', 'snapTimer']) clearTimer(t);
+  st.fromSnapshot = null;
+  markSnapshotShown(null);
   clearInterval(st.heartbeatTimer);
   st.heartbeatTimer = null;
   st.resyncing = null;

@@ -28,6 +28,10 @@
     python scripts/loadtest.py --url https://tracker.corp.local/tracker/ --cacert ca.pem \
         --password "$TRACKER_PASSWORD" --users 100
 
+ВП входят под именами активных исполнителей по кругу (в демо их 10). Трекер держит не больше
+TRACKER_MAX_STREAMS_PER_USER (20) потоков на имя: для --users больше 200 поднимите лимит на
+тестовом сервере (TRACKER_MAX_STREAMS_PER_USER=100), иначе лишние потоки закроются с resync.
+
 Зависимости: только httpx (dev-зависимость проекта); uvloop — если установлен.
 Код выхода: 0 — всё сошлось, 1 — расхождения/пропуски/ошибки, 2 — ошибка запуска.
 """

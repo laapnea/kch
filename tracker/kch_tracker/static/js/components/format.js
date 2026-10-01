@@ -8,6 +8,7 @@
  *   plural(n, ['задача','задачи','задач'])      → 'задачи' (RU plural form for n)
  *   pluralize(n, forms)                           → '3 задачи'
  *   pendingText(n)                                → '' | '1 изменение ждёт отправки' | '3 изменения ждут отправки' | '5 изменений ждут отправки'
+ *   pendingSavedText(n)                           → '' | «1 изменение ждёт отправки — оно сохранено на этом устройстве и уйдёт, …»
  *   fieldLabel(field)                             → «Статус», «Дедлайн», … (model.FIELDS labels + closed_at/rank/version…)
  *   valueText(field, value, {maxLen=80})          → display text: dates «03.08.2026», archived «да»/«нет», null → EMPTY ('—'), long text truncated
  *   truncate(text, n)                             → text cut at n chars with «…»
@@ -17,7 +18,8 @@
  *                                                   verb: «изменил(а) задачу» / «создал(а) задачу» / «выбрал(а) эру 🕊️ 1989» / … ;
  *                                                   text = verb + change texts (one line). An Excel import by
  *                                                   someone who is not a person of the team (CLI / demo) → system:
- *                                                   actor null, verb «Данные загружены из Excel (80 задач)»
+ *                                                   actor null, verb «Данные загружены из Excel (80 задач)» (the demo
+ *                                                   seed, summary.source 'demo': «Загружены демо-данные (80 задач)»)
  *   eventLine(event, dicts?)                      → «Андрей · T-12 «Название» · Статус: Backlog → In Progress»
  *   errorText(err)                                → RU message for an api.js ApiError / command error body (incl. validation details)
  */
@@ -48,6 +50,14 @@ export function pendingText(n) {
   const noun = plural(k, ['изменение', 'изменения', 'изменений']);
   const verb = plural(k, ['ждёт', 'ждут', 'ждут']);
   return `${k} ${noun} ${verb} отправки`;
+}
+
+/** «1 изменение ждёт отправки — оно сохранено на этом устройстве и уйдёт, когда связь вернётся.»; '' for 0. */
+export function pendingSavedText(n) {
+  const k = Number(n) || 0;
+  if (k <= 0) return '';
+  const one = plural(k, [1, 2, 2]) === 1;
+  return `${pendingText(k)} — ${one ? 'оно сохранено' : 'они сохранены'} на этом устройстве и ${one ? 'уйдёт' : 'уйдут'}, когда связь вернётся.`;
 }
 
 const EXTRA_LABELS = {
@@ -169,10 +179,11 @@ export function describeEvent(ev, dicts) {
       out.icon = 'upload';
       const people = dicts && Array.isArray(dicts.person) ? dicts.person.map((x) => x && x.value) : null;
       if (!e.actor || (people && !people.includes(e.actor))) {
-        // a system import (CLI / demo seed): no person did it — «Данные загружены из Excel», no avatar
+        // a system import (CLI / demo seed): no person did it — «Данные загружены из Excel», no avatar;
+        // the demo seed (summary.source 'demo') is not somebody's Excel file: «Загружены демо-данные»
         out.actor = null;
         out.system = true;
-        out.verb = 'Данные загружены из Excel' + count;
+        out.verb = (s.source === 'demo' ? 'Загружены демо-данные' : 'Данные загружены из Excel') + count;
       } else {
         out.verb = 'загрузил(а) данные из Excel' + count;
       }

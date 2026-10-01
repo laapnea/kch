@@ -74,6 +74,9 @@ test('describeEvent / eventLine for every event type', () => {
   const dicts = { person: [{ value: 'Аида' }] };
   const sys = describeEvent({ type: 'import.done', actor: 'demo', payload: { summary: { tasks: 80 } } }, dicts);
   assert.deepEqual([sys.actor, sys.system, sys.verb], [null, true, 'Данные загружены из Excel (80 задач)']);
+  // the demo seed is not an Excel file somebody loaded (UX review #13)
+  const demo = describeEvent({ type: 'import.done', actor: 'demo', payload: { summary: { source: 'demo', tasks: 80 } } }, dicts);
+  assert.deepEqual([demo.actor, demo.system, demo.verb], [null, true, 'Загружены демо-данные (80 задач)']);
   const by = describeEvent({ type: 'import.done', actor: 'Аида', payload: { summary: { tasks: 2 } } }, dicts);
   assert.deepEqual([by.actor, by.verb], ['Аида', 'загрузил(а) данные из Excel (2 задачи)']);
 });

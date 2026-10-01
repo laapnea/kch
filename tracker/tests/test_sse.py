@@ -61,7 +61,11 @@ async def test_hello_live_and_headers(live_server):
         assert hello["json"]["server_time"].endswith("Z")
         pres = await next_frame(it)
         assert pres["event"] == "presence" and "id" not in pres
-        assert pres["json"] == {"users": [{"name": "Аида", "clients": 1, "viewing": []}]}
+        # presence broadcasts are coalesced (hub.PRESENCE_FLUSH_DELAY): the frame with this
+        # stream in it follows within ~0.3 s unless the initial one already has it
+        if pres["json"] != {"users": [{"name": "Аида", "clients": 1, "viewing": []}]}:
+            pres = await wait_presence(it, [{"name": "Аида", "clients": 1, "viewing": []}], timeout=5)
+        assert "id" not in pres
         # no replay without since: next tx is a live one
         resp = (await c.post("/api/commands", json=upd("T-1", "comment", None, "live"))).json()
         fr = await next_frame(it, "tx")
@@ -166,6 +170,16 @@ async def test_presence_frames(live_server):
     await b.aclose()
 
 
+async def next_item(queue: asyncio.Queue, kind: str, timeout: float = 3.0):
+    """Next queued item of `kind` (presence frames are coalesced: they arrive a bit later)."""
+    async def _get():
+        while True:
+            item = await queue.get()
+            if item[0] == kind:
+                return item
+    return await asyncio.wait_for(_get(), timeout)
+
+
 async def test_presence_expiry():
     from kch_tracker.hub import Hub
 
@@ -173,13 +187,10 @@ async def test_presence_expiry():
     await hub.start()
     sub = hub.subscribe("Аида", "s1")
     hub.heartbeat("Иван", "i1", "T-1")
-    frames = []
-    while not sub.queue.empty():
-        frames.append(sub.queue.get_nowait())
-    assert frames[-1][0] == "presence" and '"Иван"' in frames[-1][2]
-    await asyncio.sleep(0.4)
-    kind, _, data = sub.queue.get_nowait()
-    assert kind == "presence" and '"Иван"' not in data
+    kind, _, data = await next_item(sub.queue, "presence")
+    assert kind == "presence" and '"Иван"' in data
+    kind, _, data = await next_item(sub.queue, "presence")  # the heartbeat expires (TTL 0.2 s)
+    assert kind == "presence" and '"Иван"' not in data and '"Аида"' in data
     hub.close()
     assert sub.queue.get_nowait()[0] == "close"
 
@@ -452,7 +463,7 @@ async def test_end_session_in_hub():
     assert a.dropped and hub.subscriber_count == 2
     expected = [pres("Аида", 1, ["T-2"]), pres("Иван")]
     assert hub.presence()["users"] == expected
-    kind, _, data = b.queue.get_nowait()
+    kind, _, data = await next_item(b.queue, "presence")  # coalesced: follows within ~0.3 s
     assert kind == "presence" and json.loads(data)["users"] == expected
     assert hub.end_session(None) == 0 and hub.end_session("A") == 0 and hub.end_session("zzz") == 0
     assert hub.subscriber_count == 2 and not b.dropped and not sso.dropped

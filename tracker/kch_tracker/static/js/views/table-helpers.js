@@ -62,7 +62,7 @@ export const COMPACT_FIELDS = Object.freeze(['title', 'status', 'deadline', 'whe
 export const COLUMN_WIDTHS = Object.freeze({
   stream: 150, jira: 120, type: 170, status: 150, owner: 160, priority: 130,
   start_date: 124, end_date: 124, deadline: 124, when: 120, depends_on: 150,
-  progress: 220, comment: 260, archived: 76,
+  progress: 220, comment: 260, archived: 96,   // «☑ Архив» + a sort mark fit without «Арх…»
 });
 
 /** Below this many rows (tasks + group headers + «+ Новая») every row is rendered. */
@@ -294,7 +294,7 @@ export function nextSort(sort, field, dir) {
 
 // ─── person page / gallery ───────────────────────────────────────────────────
 
-/** KPIs of one person's tasks (archived excluded, «Закрыто за неделю» counts history — stats.js). */
+/** KPIs of one person's tasks (archived excluded, like the table below; «Закрыто за неделю» = the closedWeek filter). */
 export function personKpis(tasks, dicts, today) {
   const s = computeStats(tasks || [], dicts, today, { weeks: 1 });
   return { active: s.active, inProgress: s.kpi.inProgress, overdue: s.kpi.overdue, dueWeek: s.kpi.dueWeek, closedWeek: s.kpi.closedThisWeek };
@@ -324,5 +324,5 @@ export function eraLine(style, meta) {
 
 export function filtersKey(filters) {
   const f = normalizeFilters(filters);
-  return JSON.stringify([f.stream, f.owner, f.status, f.type, f.priority, f.q, f.archived, f.overdue, f.dueWeek, f.quality]);
+  return JSON.stringify([f.stream, f.owner, f.status, f.type, f.priority, f.q, f.archived, f.overdue, f.dueWeek, f.closedWeek, f.quality]);
 }

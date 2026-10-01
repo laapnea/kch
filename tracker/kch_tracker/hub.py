@@ -107,6 +107,7 @@ class Hub:
         self.published = 0
         self.dropped = 0
         self.evicted = 0   # streams closed by the per-user cap
+        self._evict_logged = 0.0
         self.revoked = 0   # streams closed because their person is no longer active
         self._shutdown: asyncio.Event | None = None
 
@@ -168,10 +169,13 @@ class Hub:
         mine[sub.sid] = sub
         while len(mine) > self.max_streams_per_user:  # per-user cap: close the OLDEST with resync
             oldest = next(iter(mine.values()))
-            log.info("SSE: %s has more than %d streams — closing the oldest (%s)",
-                     name, self.max_streams_per_user, oldest.sid)
             self._drop(oldest, RESYNC)
             self.evicted += 1
+            now = time.monotonic()
+            if now - self._evict_logged > 60:  # one line a minute, not one per stream
+                self._evict_logged = now
+                log.info("SSE: у %s больше %d потоков — самый старый закрыт (всего закрыто по лимиту: %d)",
+                         name, self.max_streams_per_user, self.evicted)
         self._presence_changed()
         return sub
 

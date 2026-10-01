@@ -5,12 +5,15 @@
  *   import { SidePeek, TaskPage, usePeekList, TaskListProvider, getPeekList } from '../components/side-peek.js';
  *
  *   SidePeek({full=false, scope=null})  (App renders it; views never need to)
- *       Reads the route (taskId / full). Header: «‹» back (phones), «»» close, «⤢ Открыть как страницу»,
- *       breadcrumb «✅ Задачи / T-12», viewers (avatars of people looking at the same task), then TaskActions:
+ *       Reads the route (taskId / full). Header: «‹» back (phones), «»» close, «⤢ Открыть как страницу» (not on
+ *       phones: the peek is full screen there), breadcrumb «✅ Задачи / T-12», viewers (avatars of people looking at
+ *       the same task — only while connected: offline the presence is stale), then TaskActions:
  *       prev/next ‹ › within the list the current view published (usePeekList), «···» menu (Архивировать /
  *       Вернуть из архива, Копировать ссылку, Удалить — admin, with confirmation). Full page (?full=1): no
  *       header of its own — the topbar shows the breadcrumbs and TaskActions (one toolbar, Notion).
  *       scope = {data-era, data-theme} of the page underneath (App: person pages) → the peek matches it.
+ *       Phones: under the header a compact connection line (.peek-conn: «Офлайн · 2 изменения ждут отправки»,
+ *       tap = retry) while not connected — the sidebar status is off-canvas and the peek covers the topbar.
  *   TaskActions({taskId, full=false}) — those task controls (the topbar uses them on the full page).
  *       Body: type icon (📄 / 🐞 BugFix / 🔬 Исследование), inline-editable title (Enter saves, Esc reverts),
  *       property rows (PropRow: ID, Статус, Стрим, Тип, Ответственный, Приоритет, Начало, Конец, Дедлайн + «Когда»,
@@ -27,7 +30,7 @@
  *   TaskListProvider({ids, children}) — the same as a wrapper component.
  */
 import { html, useState, useEffect, useRef, useLayoutEffect } from '../lib/h.js';
-import { store, useTask, useMe, useViewers, onTx, useDicts } from '../core/store.js';
+import { store, useTask, useMe, useViewers, onTx, useDicts, useStore } from '../core/store.js';
 import { isTempId } from '../core/reducer.js';
 import { useRoute, openTask, closeTask } from '../core/router.js';
 import * as actions from '../core/actions.js';
@@ -42,6 +45,7 @@ import { confirmAction } from './modal.js';
 import { consumeTitleFocus } from './new-task.js';
 import { taskIcon, shortTime, presenceTip } from './ui-helpers.js';
 import { useIsMobile } from './theme.js';
+import { ConnectionStatus } from './connection-status.js';
 
 // ─── the list the current view shows (prev / next) ──────────────────────────
 
@@ -164,7 +168,10 @@ function BlockField({ task, field, className, placeholder, singleLine = false, l
     onInput=${(e) => { setDraft(e.currentTarget.value); autoGrow(e.currentTarget); }}
     onKeyDown=${(e) => {
       if (e.isComposing) return;
-      if ((singleLine && e.key === 'Enter') || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); e.currentTarget.blur(); } else if (e.key === 'Escape' && singleLine && draft !== (base.current ?? '')) {
+      if ((singleLine && e.key === 'Enter') || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); e.currentTarget.blur(); } else if (e.key === 'Escape' && singleLine && draft.trim() && draft !== (base.current ?? '') && actions.isDraft(task.id)) {
+        e.preventDefault(); // a NEW task: Esc keeps what was typed (saves it — the first real input creates the task)
+        e.currentTarget.blur();
+      } else if (e.key === 'Escape' && singleLine && draft !== (base.current ?? '')) {
         e.preventDefault(); // the title: revert first; the next Esc closes the peek
         setDraft(base.current ?? '');
         setTimeout(() => ref.current && ref.current.blur(), 0);
@@ -177,6 +184,9 @@ function BlockField({ task, field, className, placeholder, singleLine = false, l
 }
 
 // ─── page ────────────────────────────────────────────────────────────────────
+
+/** Presence is only true while connected (offline the «viewing» list is stale). */
+const selLive = (s) => s.conn.status === 'online';
 
 const PROPS = ['id', 'status', 'stream', 'type', 'owner', 'priority', 'start_date', 'end_date', 'deadline', 'depends_on', 'jira', 'archived', 'created'];
 
@@ -198,6 +208,7 @@ export function TaskPage({ taskId }) {
   const task = useTask(taskId);
   const dicts = useDicts();
   const viewers = useViewers(task ? task.id : taskId);
+  const live = useStore(selLive, Object.is); // offline, «Сейчас смотрят» would be stale
   const history = useHistory(task ? task.id : taskId);
   const [titleFocus] = useState(() => consumeTitleFocus(taskId));
   if (!task) {
@@ -206,7 +217,8 @@ export function TaskPage({ taskId }) {
   }
   return html`<div class="peek-page" data-task-page=${task.id}>
     <div class="peek-icon emoji" aria-hidden="true">${taskIcon(task)}</div>
-    ${task._pending ? html`<div class="peek-pending muted"><span class="spinner" aria-hidden="true"></span> Создаётся…</div>` : null}
+    ${task._pending && actions.isDraft(task.id) ? html`<div class="peek-pending peek-draft muted" data-draft="">Черновик: задача сохранится, когда вы введёте название или заполните любое поле</div>`
+      : task._pending ? html`<div class="peek-pending muted"><span class="spinner" aria-hidden="true"></span> Создаётся…</div>` : null}
     <${BlockField} key="title" task=${task} field="title" className="peek-title peek-title-input" placeholder="Без названия"
       singleLine label="Название задачи" autoFocusSelect=${titleFocus} />
     <div class="props">${PROPS.map((f) => html`<${PropRow} key=${f} task=${task} field=${f} />`)}</div>
@@ -225,7 +237,7 @@ export function TaskPage({ taskId }) {
         : history.events.length ? html`<ul class="history">${history.events.slice(0, 50).map((ev) => html`<${HistoryItem} key=${ev.seq} ev=${ev} dicts=${dicts} />`)}</ul>`
           : html`<div class="muted history-empty">${isTempId(task.id) ? 'История появится после сохранения задачи.' : 'Изменений пока нет.'}</div>`}
     </section>
-    ${viewers.length ? html`<section class="peek-section"><div class="viewers"><${UiIcon} name="eye" />Сейчас смотрят:
+    ${viewers.length && live ? html`<section class="peek-section"><div class="viewers"><${UiIcon} name="eye" />Сейчас смотрят:
       ${viewers.map((u) => html`<${PersonChip} key=${u.name} name=${u.name} />`)}</div></section>` : null}
   </div>`;
 }
@@ -284,6 +296,8 @@ export function SidePeek({ full = false, scope = null }) {
   const taskId = route.taskId;
   const task = useTask(taskId);
   const viewers = useViewers(task ? task.id : taskId);
+  // presence is only true while we are connected: offline it would show people «here» with stale data
+  const live = useStore(selLive, Object.is);
   const ref = useRef(null);
   const bodyRef = useRef(null);
   const mobile = useIsMobile();
@@ -332,14 +346,15 @@ export function SidePeek({ full = false, scope = null }) {
     ${full ? null : html`<header class="peek-header">
       <button type="button" class="icon-btn peek-back" title="Назад" aria-label="Назад" onClick=${() => closeTask()}><${UiIcon} name="chevron-left" size=${18} /></button>
       <button type="button" class="icon-btn peek-close" title="Закрыть (Esc)" aria-label="Закрыть" onClick=${() => closeTask()}><${UiIcon} name="double-chevron-right" size=${18} /></button>
-      <button type="button" class="icon-btn" title="Открыть как страницу" aria-label="Открыть как страницу"
+      <button type="button" class="icon-btn peek-expand" title="Открыть как страницу" aria-label="Открыть как страницу"
         disabled=${!task} onClick=${() => openTask(id, { full: true })}><${UiIcon} name="expand" size=${18} /></button>
-      <nav class="breadcrumbs" aria-label="Путь"><a class="crumb" href="#/backlog"><span class="crumb-icon emoji">✅</span><span class="crumb-label">Задачи</span></a>
+      <nav class="breadcrumbs" aria-label="Путь"><a class="crumb" href="#/backlog" aria-label="Задачи"><span class="crumb-icon emoji">✅</span><span class="crumb-label peek-crumb-db">Задачи</span></a>
         <span class="crumb-sep">/</span><span class="crumb is-current" aria-current="page"><span class="crumb-label">${shownId}</span></span></nav>
       <span class="spacer"></span>
-      ${viewers.length ? html`<${AvatarStack} names=${viewers.map((u) => u.name)} size="md" tip=${presenceTip(viewers.map((u) => u.name), { suffix: viewers.length > 1 ? 'смотрят эту задачу' : 'смотрит эту задачу' })} />` : null}
+      ${viewers.length && live ? html`<${AvatarStack} names=${viewers.map((u) => u.name)} size="md" tip=${presenceTip(viewers.map((u) => u.name), { suffix: viewers.length > 1 ? 'смотрят эту задачу' : 'смотрит эту задачу' })} />` : null}
       <${TaskActions} taskId=${taskId} />
     </header>`}
+    ${!full && mobile && !live ? html`<${ConnectionStatus} compact class="peek-conn" />` : null}
     <div class="peek-body" ref=${bodyRef}>
       <${TaskPage} key=${stableKey} taskId=${taskId} />
     </div>

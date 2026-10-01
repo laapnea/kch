@@ -181,6 +181,26 @@ test('import.done → needsResync (seq advances)', () => {
   assert.equal(s.seq, 11);
 });
 
+test('lastImportSeq: from bootstrap (last_import_seq), advanced by a live import.done, kept by a stale snapshot', () => {
+  assert.equal(initialState().lastImportSeq, 0);
+  let s = boot();
+  assert.equal(s.lastImportSeq, 0); // an older server without the field
+  s = boot({ last_import_seq: 7 });
+  assert.equal(s.lastImportSeq, 7);
+  s = reduce(s, { type: A.TX, event: ev(11, 'import.done', { summary: {} }) });
+  assert.equal(s.lastImportSeq, 11);
+  assert.equal(s.needsResync, true);
+  // the re-bootstrap after the import carries the same value
+  s = reduce(s, { type: A.BOOTSTRAP, data: { dicts: DICTS, tasks: [], seq: 11, last_import_seq: 11 } });
+  assert.equal(s.lastImportSeq, 11);
+  // a snapshot taken before an import.done we already applied: the replayed event keeps the newer value
+  let r = reduce(initialState(), { type: A.BOOTSTRAP, data: { dicts: DICTS, tasks: [], seq: 10, last_import_seq: 3 } });
+  r = reduce(r, { type: A.TX, event: ev(11, 'import.done', { summary: {} }) });
+  r = reduce(r, { type: A.BOOTSTRAP, data: { dicts: DICTS, tasks: [], seq: 10, last_import_seq: 3 } });
+  assert.equal(r.lastImportSeq, 11);
+  assert.equal(reduce(r, { type: A.RESET }).lastImportSeq, 0);
+});
+
 test('optimistic overlay: precedence over server, cleared on result; response task applied with guard', () => {
   let s = boot();
   const cmd = buildUpdateCommand(s, 'T-1', { status: 'Done', comment: '  ' }, { cmdId: 'c1' });

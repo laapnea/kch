@@ -23,7 +23,9 @@
  *   absolutely positioned rows (translateY) → bars 28 px in the Notion tag color of the stream / status with the
  *   title inside (or beside a short bar), ◆ milestones for deadline-only tasks, dotted red deadline tick,
  *   overdue = red outline + clock, final statuses faded, ⚠ soft warnings, grey dependency arrows (T-n in
- *   «Зависит от»), out-of-range chips («← 12 мар»), «Без сроков» group at the bottom (hover shows a ghost bar,
+ *   «Зависит от»; a conflict = a short orange dashed drop, explained by the legend next to the title), out-of-range
+ *   chips («← 12 мар»), edge chips for bars scrolled out of view («← 12 сен · …» / «… 5 окт →», click jumps there),
+ *   «Без сроков» group at the bottom (hover shows a ghost bar,
  *   click plans the task there). Rows above WINDOW_MIN are windowed (only rows near the viewport render);
  *   the range grows when you scroll near its ends (Notion's endless timeline).
  *   Row DOM order is STABLE (by id): a teammate's move changes only styles, so it animates (.is-flash
@@ -219,7 +221,8 @@ const GridRow = memo(function GridRow({ row, color, drag, ghostIso, tl, today, d
   }
   const ghost = drag && row.bar ? html`<span key="g" class=${row.bar.milestone ? 'tl-milestone-ghost' : 'tl-bar-ghost'}
     style=${row.bar.milestone ? `left:${row.bar.x}px` : `left:${row.bar.x}px;width:${row.bar.w}px`} aria-hidden="true"></span>` : null;
-  const dragLabel = drag && bar ? html`<span key="dl" class=${'tl-drag-label' + (first ? ' is-below' : '')} style=${`left:${bar.milestone ? bar.x - 12 : bar.x}px`}>
+  const dragX = bar ? (bar.milestone ? bar.x - 12 : bar.x) : 0;
+  const dragLabel = drag && bar ? html`<span key="dl" class=${'tl-drag-label' + (first ? ' is-below' : '')} style=${`left:${dragX}px`} data-x=${dragX}>
     ${span.milestone ? 'Дедлайн ' + H.spanText(span) : H.spanText(span) + ' · ' + H.durationText(span)}</span>` : null;
   const deadline = bar && !bar.milestone && row.deadlineX != null
     ? html`<span key="d" class="tl-deadline" style=${`left:${row.deadlineX - 1}px`} title=${'Дедлайн ' + H.shortDate(task.deadline)}></span>` : null;
@@ -231,6 +234,16 @@ const GridRow = memo(function GridRow({ row, color, drag, ghostIso, tl, today, d
       <button type="button" class=${'tl-offscreen tl-offscreen--' + row.outOfRange} data-goto=${iso} title=${'Показать: ' + H.spanText(s)}>
       ${row.outOfRange === 'before' ? '← ' : ''}${H.shortDate(iso)} · ${title}${row.outOfRange === 'after' ? ' →' : ''}</button></div>`;
   }
+  // the bar is scrolled out of view (TimelineBody.applyShifts sets data-off="l|r" on the row): a chip at that edge
+  // says where it is and jumps there — rows no longer look empty in «Дни» (UX review #12)
+  let edge = null;
+  if (bar && !drag && !row.outOfRange && span) {
+    edge = html`<div key="e" class="tl-edge-wrap">
+      <button type="button" class="tl-offscreen tl-edge tl-edge--before" data-goto=${span.start} tabindex="-1"
+        title=${'Показать: ' + H.spanText(span)}><span aria-hidden="true">←</span><span class="tl-edge-text">${H.shortDate(span.end)} · ${title}</span></button>
+      <button type="button" class="tl-offscreen tl-edge tl-edge--after" data-goto=${span.start} tabindex="-1"
+        title=${'Показать: ' + H.spanText(span)}><span class="tl-edge-text">${H.shortDate(span.start)} · ${title}</span><span aria-hidden="true">→</span></button></div>`;
+  }
   let ghostBar = null;
   if (row.undated && ghostIso) {
     const g = H.spanGeometry(tl, { start: H.scheduleFromDay(ghostIso, scale).start_date, end: H.scheduleFromDay(ghostIso, scale).end_date });
@@ -240,13 +253,24 @@ const GridRow = memo(function GridRow({ row, color, drag, ghostIso, tl, today, d
     }
   }
   return html`<div class=${rowCls} style=${`transform:translateY(${row.y}px)`} data-task-id=${task.id}
-      data-undated=${row.undated ? '' : undefined}>
-    ${ghost}${body}${outside}${deadline}${dragLabel}${off}${ghostBar}
+      data-undated=${row.undated ? '' : undefined} data-bx=${edge ? bar.x : undefined} data-bw=${edge ? (bar.milestone ? 0 : bar.w) : undefined}>
+    ${ghost}${deadline}${body}${outside}${dragLabel}${off}${edge}${ghostBar}
   </div>`;
 }, (a, b) => a.row.task === b.row.task && a.row.y === b.row.y && barEq(a.row.bar, b.row.bar)
   && a.row.deadlineX === b.row.deadlineX && a.row.depWarn === b.row.depWarn && a.row.outOfRange === b.row.outOfRange
   && a.color === b.color && a.drag === b.drag && a.ghostIso === b.ghostIso && a.tl === b.tl && a.today === b.today
   && a.dicts === b.dicts && a.first === b.first && a.scale === b.scale);
+
+/** What the dependency lines mean (they used to be «unexplained long orange lines» — UX review #5). */
+function DepLegend({ conflicts }) {
+  return html`<span class="tl-legend" role="note"
+      title="Связи строятся по полю «Зависит от». Стрелка ведёт от конца задачи, от которой зависит эта, к её началу. Оранжевый пунктир — задача начата раньше, чем закончилась её зависимость. Скрыть связи можно в меню «···».">
+    <span class="tl-legend-item"><svg class="tl-legend-key" width="22" height="10" viewBox="0 0 22 10" aria-hidden="true">
+      <path class="tl-dep" d="M1 5H15" /><path class="tl-dep-head" d="M14 1L20 5L14 9Z" /></svg>зависит от</span>
+    ${conflicts ? html`<span class="tl-legend-item is-conflict"><svg class="tl-legend-key" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+      <path class="tl-dep" d="M6 0V7" /><path class="tl-dep-head" d="M2 6L6 12L10 6Z" /></svg>начата до конца зависимости</span>` : null}
+  </span>`;
+}
 
 const Header = memo(function Header({ tl }) {
   const cells = useMemo(() => H.headerCells(tl), [tl]);
@@ -256,7 +280,7 @@ const Header = memo(function Header({ tl }) {
       <span class="tl-month-label">${m.label}</span></div>`)}</div>
     <div class="tl-days">
       ${cells.map((c) => html`<span key=${c.key} class=${'tl-day' + (c.isWeekend ? ' is-weekend' : '') + (c.isToday ? ' is-today' : '')}
-        style=${`left:${c.x}px;width:${c.w}px`} title=${c.title}>${c.label}</span>`)}
+        style=${`left:${c.x}px;width:${c.w}px`} title=${c.title} data-today=${c.todayAt || undefined}>${c.label}</span>`)}
       ${tl.todayX != null ? html`<span class="tl-today-bubble" style=${`left:${tl.todayX}px`}>${H.shortDate(tl.today)}</span>` : null}
     </div>
   </div>`;
@@ -383,16 +407,34 @@ function TimelineBody({ tasks, allTasks = null, embedded = false, lock = {} }) {
   // ── measuring & scrolling ──
   // Bars scrolled past their start keep the (sticky) title in the visible part: only the few bars that straddle
   // the visible start get --tl-shift (a canvas-wide custom property restyled every node on each frame: 150 ms).
+  // The same pass (a handful of rows are rendered) also marks rows whose bar is scrolled out of view (data-off →
+  // the edge chip), hides outside labels that start under the sticky table (no half words at its edge) and keeps
+  // the drag date label in the visible grid. Data attributes: Preact never rewrites them on a row re-render.
   const x0Ref = useRef(0);
+  const x1Ref = useRef(Infinity);
   const applyShifts = () => {
     const cv = canvasRef.current;
     if (!cv) return;
     const x0 = x0Ref.current;
+    const x1 = x1Ref.current;
     for (const b of cv.querySelectorAll('.tl-bar')) {
       const bx = parseFloat(b.style.left) || 0, bw = parseFloat(b.style.width) || 0;
       const shift = x0 > bx && x0 < bx + bw ? Math.round(x0 - bx) : 0;
       const cur = b.style.getPropertyValue('--tl-shift');
       if (shift) { if (cur !== shift + 'px') b.style.setProperty('--tl-shift', shift + 'px'); } else if (cur) b.style.removeProperty('--tl-shift');
+    }
+    for (const r of cv.querySelectorAll('.tl-row[data-bx]')) {
+      const bx = Number(r.dataset.bx), bw = Number(r.dataset.bw) || 0;
+      const off = bx + bw < x0 + 2 ? 'l' : bx > x1 - 2 ? 'r' : '';
+      if ((r.dataset.off || '') !== off) { if (off) r.dataset.off = off; else delete r.dataset.off; }
+    }
+    for (const l of cv.querySelectorAll('.tl-outside-label')) {
+      const under = (parseFloat(l.style.left) || 0) < x0 + 2;
+      if (under !== l.hasAttribute('data-under')) l.toggleAttribute('data-under', under);
+    }
+    for (const l of cv.querySelectorAll('.tl-drag-label[data-x]')) {
+      const want = Math.max(Number(l.dataset.x) || 0, x0 + 6) + 'px';
+      if (l.style.left !== want) l.style.left = want;
     }
   };
   useLayoutEffect(applyShifts);   // a re-render rewrites the bar's style attribute
@@ -467,6 +509,7 @@ function TimelineBody({ tasks, allTasks = null, embedded = false, lock = {} }) {
     setWin((w) => (w.top === q && w.h === m.clientH ? w : { top: q, h: m.clientH }));
     const { x0, x1 } = H.visibleGrid(m);
     x0Ref.current = x0;
+    x1Ref.current = x1;
     applyShifts();
     const t = H.visibleTitle(L.tl, x0, x1);
     setTitle((cur) => (cur === t ? cur : t));
@@ -834,6 +877,7 @@ function TimelineBody({ tasks, allTasks = null, embedded = false, lock = {} }) {
       onClick=${onClick} data-scale=${scale}>
     <div class="tl-controls">
       <span class="tl-title">${title}</span>
+      ${links.length ? html`<${DepLegend} conflicts=${links.some((l) => l.conflict)} />` : null}
       ${undatedAll.length && !p.undated ? html`<button type="button" class="btn btn--ghost btn--sm tl-undated-btn"
         title="Показать задачи без сроков внизу хронологии" onClick=${() => setPrefs({ undated: true, undatedOpen: true })}>
         Без сроков · ${undatedAll.length}</button>` : null}

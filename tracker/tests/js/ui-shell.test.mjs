@@ -58,6 +58,13 @@ test('the view registry lists every route view and each module has a default exp
   assert.equal(typeof backlog.TaskTable, 'function', 'backlog.js exports TaskTable (reused by person.js)');
   const login = await import('../../kch_tracker/static/js/views/login.js');
   assert.equal(typeof login.default, 'function');
+  // 429 on login (in-app budget or nginx limit_req): how long the button stays disabled
+  assert.equal(login.retryAfterSeconds({ status: 429, details: { retry_after: 27 } }), 27);
+  assert.equal(login.retryAfterSeconds({ status: 429, details: { retry_after: 1.2 } }), 2);
+  assert.equal(login.retryAfterSeconds({ status: 429, details: {} }), 60);
+  assert.equal(login.retryAfterSeconds({ status: 429, details: { retry_after: 'soon' } }), 60);
+  assert.equal(login.retryAfterSeconds({ status: 429, details: { retry_after: 99999 } }), 3600);
+  assert.equal(login.retryAfterSeconds(null), 60);
 });
 
 test('shell components are importable in node and export the documented API', async () => {

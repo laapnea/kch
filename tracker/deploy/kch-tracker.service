@@ -7,8 +7,13 @@
 #   /var/backups/kch-tracker         — ночные бэкапы (deploy/backup.cron)
 #
 #   sudo cp deploy/kch-tracker.service /etc/systemd/system/
+#   sudo nano /etc/kch-tracker/kch-tracker.env    # TRACKER_PASSWORD обязателен (или SSO)
 #   sudo systemctl daemon-reload && sudo systemctl enable --now kch-tracker
 #   journalctl -u kch-tracker -f
+#
+# Без TRACKER_PASSWORD / TRACKER_AUTH_HEADER (и без TRACKER_ALLOW_OPEN=1) сервис
+# завершается с кодом 2 и объяснением в журнале — так задумано: иначе войти
+# мог бы любой, кто достучится до сервера. База создаётся с правами 0600.
 
 [Unit]
 Description=KCH Tracker (КЧ Трекер) — командный таск-трекер
@@ -33,6 +38,10 @@ ExecStart=/opt/kch-tracker/venv/bin/python -m kch_tracker serve
 
 Restart=always
 RestartSec=3
+# Код 2 = трекер отказался стартовать из-за настроек (например, не задан
+# TRACKER_PASSWORD): перезапуск по кругу не поможет — смотрите
+# journalctl -u kch-tracker, исправьте kch-tracker.env и сделайте restart.
+RestartPreventExitStatus=2
 # SIGINT = Ctrl+C для uvicorn: закрыть SSE-потоки, дописать очередь команд.
 KillSignal=SIGINT
 TimeoutStopSec=15

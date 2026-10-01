@@ -59,6 +59,10 @@ import {
 
 ensureCss('css/views/settings.css');
 
+// the dark eras by their display names (the same spelling as everywhere else: «reputation», «Midnights»)
+const DARK_ERA_LABELS = ERA_STYLE_LIST.filter((e) => e.scheme === 'dark').map((e) => e.label).join(', ');
+const SERIF_ERA_LABELS = ERA_STYLE_LIST.filter((e) => e.font !== 'default').slice(0, 2).map((e) => e.label).join(', ');
+
 const XLSX_MAX_BYTES = 30 * 1024 * 1024;
 
 // ─── default page font («Шрифт страниц по умолчанию») ────────────────────────
@@ -288,11 +292,11 @@ function AppearanceSection() {
   const st = eraStyle(me && me.era);
   return html`<${Section} id="appearance" title="Оформление">
     <${Row} label="Тема" stack
-      desc=${`«Как в системе» следует настройке устройства.${st.scheme === 'dark' ? ` Ваша эра ${st.label} тёмная — пока вы не выбрали тему сами, трекер тёмный.` : ' Для тёмных эр (Reputation, Midnights) по умолчанию — тёмная.'}`}>
+      desc=${`«Как в системе» следует настройке устройства.${st.scheme === 'dark' ? ` Ваша эра ${st.label} тёмная — пока вы не выбрали тему сами, трекер тёмный.` : ` Для тёмных эр (${DARK_ERA_LABELS}) по умолчанию — тёмная.`}`}>
       <${Segmented} label="Тема" options=${THEMES} value=${theme} attr="data-theme-option" onChange=${(v) => setUi({ theme: v })} />
     </${Row}>
     <${Row} label="Шрифт страниц по умолчанию" stack
-      desc="Для страниц без своего шрифта на этом устройстве. У страницы можно выбрать другой в меню «···» → «Шрифт»; эры со своим шрифтом (Fearless, Folklore…) его сохраняют.">
+      desc=${`Для страниц без своего шрифта на этом устройстве. У страницы можно выбрать другой в меню «···» → «Шрифт»; эры со своим шрифтом (${SERIF_ERA_LABELS}…) его сохраняют.`}>
       <div class="font-picker settings-fonts" role="radiogroup" aria-label="Шрифт страниц по умолчанию">
         ${FONT_CHOICES.map((o) => html`<button key=${o.id} type="button" role="radio" aria-checked=${font === o.id ? 'true' : 'false'}
           data-font-option=${o.id} class=${['font-option', o.id !== 'default' && 'font-option--' + o.id, font === o.id && 'is-active'].filter(Boolean).join(' ')}
@@ -426,11 +430,13 @@ function OptionEditor({ anchor, kind, item, count, items, flags, isMe, onClose, 
   </${Popover}>`;
 }
 
-function countText(n) {
-  return n ? pluralize(n, ['задача', 'задачи', 'задач']) : 'не используется';
+/** «18 задач (4 в архиве)»: the statistics count without the archive — say how many of these are archived. */
+function countText(n, archived = 0) {
+  if (!n) return 'не используется';
+  return pluralize(n, ['задача', 'задачи', 'задач']) + (archived ? ` (${archived} в архиве)` : '');
 }
 
-function OptionRow({ kind, item, count, items, canEdit, isMe, dragging, dy, onHandleDown, onMoveBy, onNotice, rowRef, isDefault }) {
+function OptionRow({ kind, item, count, archived = 0, items, canEdit, isMe, dragging, dy, onHandleDown, onMoveBy, onNotice, rowRef, isDefault }) {
   const flags = usePendingPatch(item);
   const [editor, setEditor] = useState(false);
   const [colors, setColors] = useState(false);
@@ -520,7 +526,8 @@ function OptionRow({ kind, item, count, items, canEdit, isMe, dragging, dy, onHa
       ${!active ? html`<span class="option-badge">неактивен</span>` : null}
       ${kind === 'status' && flags.get('final') ? html`<span class="option-badge">финальный</span>` : null}
       ${isDefault ? html`<span class="option-badge">по умолчанию</span>` : null}
-      <span class="option-count" data-count=${count}>${countText(count)}</span>
+      <span class="option-count" data-count=${count} data-archived=${archived || undefined}
+        title=${archived ? `Из них в архиве: ${archived} — статистика их не считает` : undefined}>${countText(count, archived)}</span>
     </span>
     ${canEdit && kind !== 'person' ? html`<button type="button" class="option-swatch-btn" ref=${swatchRef} aria-haspopup="menu" aria-expanded=${colors ? 'true' : 'false'}
         aria-label=${`Цвет «${v}»: ${(NOTION_COLORS.find((c) => c.name === colorName) || {}).label || ''}`} title="Цвет" onClick=${() => setColors(!colors)}>
@@ -579,7 +586,7 @@ function AddOption({ kind, items, onNotice }) {
 }
 
 /** The option list with pointer drag (handle) and keyboard (↑/↓ on the handle) reordering. */
-function OptionList({ kind, items, counts, canEdit, meName, onNotice }) {
+function OptionList({ kind, items, counts, archivedCounts = null, canEdit, meName, onNotice }) {
   const values = items.map((i) => i.value);
   const key = values.join('\n');
   const [order, setOrder] = useState(null);
@@ -681,7 +688,8 @@ function OptionList({ kind, items, counts, canEdit, meName, onNotice }) {
     return html`<div class="option-list option-list--empty"><span class="muted">Вариантов пока нет</span></div>`;
   }
   return html`<div class=${'option-list' + (drag ? ' is-dragging' : '')} role="list" ref=${listRef} aria-label=${KIND_LABELS[kind]}>
-    ${shown.map((v) => html`<${OptionRow} key=${v} kind=${kind} item=${byValue.get(v)} count=${counts.get(v) || 0} items=${items}
+    ${shown.map((v) => html`<${OptionRow} key=${v} kind=${kind} item=${byValue.get(v)} count=${counts.get(v) || 0}
+      archived=${(archivedCounts && archivedCounts.get(v)) || 0} items=${items}
       canEdit=${canEdit} isMe=${kind === 'person' && v === meName} isDefault=${kind === 'status' && v === 'Backlog'}
       dragging=${drag && drag.value === v} onHandleDown=${onHandleDown} onMoveBy=${moveBy} onNotice=${onNotice}
       dy=${drag && drag.value === v ? drag.dy : 0} rowRef=${rowRefs(v)} />`)}
@@ -699,6 +707,7 @@ function DictsSection({ route }) {
   const tab = DICT_TABS.find((t) => t.kind === kind);
   const items = dicts[kind] || [];
   const counts = useMemo(() => usageCounts(tasks, kind), [tasks, kind]);
+  const archivedCounts = useMemo(() => usageCounts(tasks.filter((t) => t && t.archived), kind), [tasks, kind]);
   const [notice, setNotice] = useState(null);
   useEffect(() => { setNotice(null); }, [kind]);
   const tabsRef = useRef(null);
@@ -724,7 +733,7 @@ function DictsSection({ route }) {
       <p class="dict-hint">${tab.hint} <span class="faint">${pluralize(items.length, ['вариант', 'варианта', 'вариантов'])}${active !== items.length ? `, активных ${active}` : ''}.</span></p>
       ${!canEdit ? html`<${Callout} icon="🔒" color="gray" class="dict-readonly">Изменять справочники могут только администраторы. Здесь можно посмотреть варианты, их цвета и сколько задач их используют.</${Callout}>` : null}
       <${Notice} notice=${notice} onClose=${() => setNotice(null)} />
-      <${OptionList} kind=${kind} items=${items} counts=${counts} canEdit=${canEdit} meName=${me && me.name} onNotice=${setNotice} />
+      <${OptionList} kind=${kind} items=${items} counts=${counts} archivedCounts=${archivedCounts} canEdit=${canEdit} meName=${me && me.name} onNotice=${setNotice} />
       ${canEdit ? html`<${AddOption} key=${kind} kind=${kind} items=${items} onNotice=${setNotice} />` : null}
     </div>
   </${Section}>`;

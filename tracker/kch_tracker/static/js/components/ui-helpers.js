@@ -35,7 +35,7 @@
  */
 import {
   FIELD_BY_KEY, NONE, QUALITY_LABELS, isISODate, todayISO, diffDays, taskFlags, formatDateFull, addDays,
-  noneLabel, weekdayIndex,
+  noneLabel, weekdayIndex, taskNum,
 } from '../core/model.js';
 
 // ─── static descriptors ──────────────────────────────────────────────────────
@@ -69,13 +69,14 @@ export const FILTER_PROPS = Object.freeze([
   Object.freeze({ key: 'archived', label: 'Архив', icon: 'archive', type: 'archived' }),
   Object.freeze({ key: 'overdue', label: 'Просроченные', icon: 'clock', type: 'bool', toggleLabel: 'Только просроченные' }),
   Object.freeze({ key: 'dueWeek', label: 'Дедлайн ≤ 7 дн.', icon: 'calendar', type: 'bool', toggleLabel: 'Только с дедлайном ≤ 7 дн.' }),
+  Object.freeze({ key: 'closedWeek', label: 'Закрыто за неделю', icon: 'check', type: 'bool', toggleLabel: 'Только закрытые с понедельника' }),
   Object.freeze({ key: 'quality', label: 'Качество данных', icon: 'warning', type: 'quality' }),
 ]);
 
 export const ARCHIVED_LABELS = Object.freeze({ hide: 'скрыть', show: 'показать', only: 'только архив' });
 
 const LIST_KEYS = ['stream', 'owner', 'status', 'type', 'priority'];
-const DB_FILTER_KEYS = ['stream', 'owner', 'status', 'type', 'priority', 'q', 'archived', 'overdue', 'dueWeek', 'quality', 'sort'];
+const DB_FILTER_KEYS = ['stream', 'owner', 'status', 'type', 'priority', 'q', 'archived', 'overdue', 'dueWeek', 'closedWeek', 'quality', 'sort'];
 
 // ─── tasks ───────────────────────────────────────────────────────────────────
 
@@ -240,28 +241,47 @@ function fold(s) {
 }
 
 /**
- * Quick Find ranking. Every query word must occur in id/title/comment/progress/depends_on/jira/owner/stream.
- * Score: exact id > id prefix > title prefix > title word > title contains > other fields; ties by
- * non-archived first, then newest update.
+ * A task id typed any way: «T-12», «t12», «12», «Т-12» / «т12» (Cyrillic Т looks the same), «е-12» (the T key on a
+ * Russian layout) → 12; anything else → null. Numbers compare as numbers: «T-5» ≡ an imported «T-05».
+ */
+export function idQueryNumber(word) {
+  const m = /^(?:[tт]-?|е-)?0*(\d{1,9})$/.exec(fold(word).trim());
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function wordStart(text, w) {
+  return new RegExp('(^|[^a-zа-я0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(text);
+}
+
+/**
+ * Quick Find ranking. Every query word must occur in id/title/comment/progress/depends_on/jira/owner/stream/status
+ * (an id word: the task number, see idQueryNumber). Score: exact id > id prefix > owner (the word starts their
+ * name) > title prefix > title word > title contains > other fields; ties by non-archived first, then newest
+ * update. («иван» ranks Иван's tasks above «обслуж-иван-ия»; the person page itself is QuickFind's first section.)
  */
 export function searchTasks(tasks, q, { limit = 20 } = {}) {
   const words = fold(q).split(/\s+/).filter(Boolean);
   if (!words.length) return [];
   const first = words[0];
+  const ids = words.map(idQueryNumber);
   const scored = [];
   for (const t of tasks || []) {
     if (!t) continue;
     const id = fold(t.id);
+    const num = taskNum(t.id);
+    const digits = Number.isFinite(num) ? String(num) : '';
     const title = fold(t.title);
-    const hay = [id, title, fold(t.comment), fold(t.progress), fold(t.depends_on), fold(t.jira), fold(t.owner), fold(t.stream), fold(t.status)].join('\n');
-    if (!words.every((w) => hay.includes(w))) continue;
+    const owner = fold(t.owner);
+    const hay = [id, title, fold(t.comment), fold(t.progress), fold(t.depends_on), fold(t.jira), owner, fold(t.stream), fold(t.status)].join('\n');
+    if (!words.every((w, i) => hay.includes(w) || (ids[i] != null && digits.startsWith(String(ids[i]))))) continue;
     let score = 0;
-    const numQ = /^(?:t-?)?(\d+)$/.exec(first);
-    if (id === first || (numQ && id === 't-' + numQ[1])) score = 100;
-    else if (numQ && id.startsWith('t-' + numQ[1])) score = 80;
+    const n = ids[0];
+    if (n != null && num === n) score = 100;
+    else if (n != null && digits.startsWith(String(n))) score = 80;
     else if (id.startsWith(first)) score = 70;
+    else if (owner && wordStart(owner, first)) score = 65;
     else if (title.startsWith(first)) score = 60;
-    else if (new RegExp('(^|[^a-zа-я0-9])' + first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(title)) score = 50;
+    else if (wordStart(title, first)) score = 50;
     else if (words.every((w) => title.includes(w))) score = 40;
     else score = 10;
     if (t.archived) score -= 5;
@@ -269,6 +289,12 @@ export function searchTasks(tasks, q, { limit = 20 } = {}) {
   }
   scored.sort((a, b) => b.score - a.score || (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
   return scored.slice(0, limit).map((x) => x.t);
+}
+
+/** Does the query start a word of this person's name («иван» → «Иван», «петр» → «Анна Петрова»)? */
+export function personMatch(name, q) {
+  const w = fold(q).trim();
+  return !!w && wordStart(fold(name), w);
 }
 
 /** Split text into highlighted / plain parts for every query word (ё ≡ е, case-insensitive). */

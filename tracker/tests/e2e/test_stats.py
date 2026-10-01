@@ -1,7 +1,7 @@
 """«Статистика» (#/stats) in a real browser: the KPI cards and every block equal counts computed independently here
 from api/bootstrap with the sheet semantics («Дашборд» / «Нагрузка»: archived excluded unless «С архивом»; active =
 total − final; overdue = deadline < today and not final; «Дедлайн ≤ 7 дн.» = today ≤ deadline ≤ today + 7; «Без сроков»
-= empty «Начало»; closed this week counts archived closures too), the URL-synced filter pills, card / bar / quality /
+= empty «Начало»; the flow chart counts archived closures too, the «Закрыто за неделю» card only «С архивом»), the URL-synced filter pills, card / bar / quality /
 workload links into the table, hover tooltips + keyboard crosshair + table views, live updates in two contexts,
 light / dark / dark-era / phone layouts. Console errors / CSP violations fail every test (conftest collector).
 
@@ -87,6 +87,9 @@ def expected(boot: dict, *, stream: list[str] | None = None, owner: list[str] | 
     roles = Counter(role(t["status"], final) for t in live)
     closed_days = [local_day(t["closed_at"]) for t in scoped if t["closed_at"] and t["status"] in final]
     created_days = [local_day(t["created_at"]) for t in scoped]
+    # the «Закрыто за неделю» card follows the page scope (archived only «С архивом»), the flow chart is history
+    closed_live = [local_day(t["closed_at"]) for t in live if t["closed_at"] and t["status"] in final]
+    created_live = [local_day(t["created_at"]) for t in live]
     weeks = [first + dt.timedelta(weeks=i) for i in range(12)]
 
     def per_week(days):
@@ -109,7 +112,7 @@ def expected(boot: dict, *, stream: list[str] | None = None, owner: list[str] | 
             "review": roles["review"],
             "overdue": sum(1 for t in live if overdue(t)),
             "dueWeek": sum(1 for t in live if due_week(t)),
-            "closedThisWeek": sum(1 for x in closed_days if x and monday <= x <= t0),
+            "closedThisWeek": sum(1 for x in closed_live if x and monday <= x <= t0),
         },
         "total": len(live),
         "byStatus": Counter(t["status"] or NONE for t in live),
@@ -125,6 +128,7 @@ def expected(boot: dict, *, stream: list[str] | None = None, owner: list[str] | 
         },
         "created": per_week(created_days),
         "closed": per_week(closed_days),
+        "createdThisWeek": sum(1 for x in created_live if x and monday <= x <= t0),
     }
 
 
@@ -344,7 +348,7 @@ def test_live_updates_in_two_contexts(server, users):
     for p in (pa, pb):
         wait_cards(p, final["cards"])
         wait_js(p, "(n) => document.querySelector('.stat-card[data-stat=\"closedThisWeek\"] .stat-sub').textContent.endsWith('создано ' + n)",
-                arg=final["created"][-1])
+                arg=final["createdThisWeek"])
     assert final["created"][-1] == created_before + 1
     # Аида's workload row follows too (the other context sees her row change)
     wait_js(pb, "(n) => Number(document.querySelector('.stats-workload tr[data-person=\"Аида\"] td[data-col=\"active\"]').textContent) === n",

@@ -6,9 +6,18 @@
   (stdlib hmac/hashlib, constant-time comparison), HttpOnly, SameSite=Lax,
   Secure per settings / request scheme (X-Forwarded-Proto via uvicorn
   proxy_headers), 180 days.
-- Optional shared team password; wrong password → 401 after ~0.5 s.
+- Optional shared team password; wrong password / unknown name → 401 after
+  ~0.5 s. Failed logins are budgeted (LoginGuard): per client IP (after the
+  trusted proxy headers) and for the whole server; an exhausted budget → 429
+  `rate_limited` + Retry-After, the password is then not even checked. The
+  0.5 s delays of failed attempts run one after another (a lock), so parallel
+  guessing gains nothing.
 - Optional trusted SSO header (TRACKER_AUTH_HEADER): when present it wins;
   matched against person extra.login or the person value; unknown → 403.
+  With TRACKER_AUTH_HEADER_SECRET the header only counts when the request
+  also carries `X-Tracker-Proxy-Secret: <that secret>` (set by the proxy);
+  otherwise it is ignored (a client that reaches the port directly cannot
+  pick an identity by sending the header itself).
   In SSO mode WITHOUT a team password, cookie login is disabled: a request
   that reaches the app without the header (anonymous proxy path, direct
   access) must not be able to pick any identity. With a password, cookie
@@ -25,12 +34,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hashlib
 import hmac
+import logging
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,11 +52,23 @@ from starlette.requests import Request
 from . import db, domain
 from .config import Settings
 from .processor import CommandError
+from .ratelimit import RateLimiter, retry_after_seconds
+
+log = logging.getLogger("kch_tracker.auth")
 
 COOKIE_NAME = "kch_session"
 COOKIE_MAX_AGE = 180 * 24 * 3600
 FAILED_LOGIN_DELAY = 0.5
 _CLOCK_SKEW = 300
+# The SSO proxy proves itself with this header (value = TRACKER_AUTH_HEADER_SECRET).
+PROXY_SECRET_HEADER = "X-Tracker-Proxy-Secret"
+# Failed-login budget: per client IP a burst of LOGIN_FAILS_PER_IP, then one more
+# every LOGIN_FAIL_REFILL_S seconds; for the whole server LOGIN_FAILS_TOTAL, then
+# one per LOGIN_FAIL_TOTAL_REFILL_S. Beyond it: 429 rate_limited + Retry-After.
+LOGIN_FAILS_PER_IP = 10
+LOGIN_FAIL_REFILL_S = 30.0
+LOGIN_FAILS_TOTAL = 100
+LOGIN_FAIL_TOTAL_REFILL_S = 1.0
 
 
 def _b64e(raw: bytes) -> str:
@@ -134,10 +158,15 @@ class PeopleCache:
     def invalidate(self) -> None:
         self._items = None
 
-    def on_event(self, event: dict) -> None:
+    @staticmethod
+    def affects_people(event: dict) -> bool:
+        """Can this event change who is an active person? (dict.* of kind person, import.done)"""
         typ = event.get("type", "")
-        if typ == "import.done" or (typ.startswith("dict.")
-                                    and (event.get("payload") or {}).get("kind") == "person"):
+        return typ == "import.done" or (typ.startswith("dict.")
+                                        and (event.get("payload") or {}).get("kind") == "person")
+
+    def on_event(self, event: dict) -> None:
+        if self.affects_people(event):
             self.invalidate()
 
     def items(self) -> dict[str, dict]:
@@ -154,6 +183,91 @@ class PeopleCache:
         return it if it and it["active"] else None
 
 
+def header_text(value: str | None) -> str | None:
+    """A request header as the proxy meant it: ASGI decodes headers as latin-1,
+    proxies send UTF-8 (Cyrillic logins) — re-decode when possible."""
+    if value is None:
+        return None
+    try:
+        return value.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return value
+
+
+def client_ip(request: Request) -> str:
+    """The client's address as the app sees it (X-Forwarded-For is applied by
+    uvicorn only for TRACKER_FORWARDED_ALLOW_IPS proxies)."""
+    client = request.client
+    return client.host if client and client.host else "unknown"
+
+
+class LoginGuard:
+    """Budget of failed logins (per client IP + global) and serialized delays.
+
+    `check(ip)` reserves one attempt BEFORE the credentials are checked (so a
+    burst of parallel requests cannot all get through before the first failure
+    is counted) and raises 429 when the budget is exhausted; `succeeded(ip)`
+    gives the reservation back; `failed()` sleeps FAILED_LOGIN_DELAY behind a
+    lock — failed attempts are answered one after another."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic, delay: float | None = None):
+        self.per_ip = RateLimiter(LOGIN_FAILS_PER_IP, 1.0 / LOGIN_FAIL_REFILL_S, clock=clock)
+        self.total = RateLimiter(LOGIN_FAILS_TOTAL, 1.0 / LOGIN_FAIL_TOTAL_REFILL_S, clock=clock)
+        self.delay = FAILED_LOGIN_DELAY if delay is None else delay
+        self._lock: asyncio.Lock | None = None
+        self.refused = 0
+        self._last_log = 0.0
+
+    def check(self, ip: str) -> None:
+        wait = self.per_ip.acquire(ip)
+        scope = "ip"
+        if not wait:
+            wait = self.total.acquire("*")
+            scope = "total"
+            if wait:
+                self.per_ip.refund(ip)
+        if not wait:
+            return
+        self.refused += 1
+        secs = retry_after_seconds(wait)
+        now = time.monotonic()
+        if now - self._last_log > 60:  # one line a minute, not one per attempt
+            self._last_log = now
+            log.warning("вход: слишком много неудачных попыток (%s, %s) — отвечаем 429 ещё ~%d с",
+                        "с адреса " + ip if scope == "ip" else "на весь сервер", f"отказов всего {self.refused}", secs)
+        msg = ("Слишком много неудачных попыток входа. Попробуйте снова через "
+               if scope == "ip" else
+               "Слишком много неудачных попыток входа на сервер. Попробуйте снова через ")
+        raise CommandError(429, "rate_limited", msg + _seconds_ru(secs) + ".", {"retry_after": secs},
+                           headers={"Retry-After": str(secs)})
+
+    def succeeded(self, ip: str) -> None:
+        # only the reservation comes back: a success does not wipe earlier failures
+        # (else a teammate logging in behind the same NAT would hand an attacker a fresh budget)
+        self.per_ip.refund(ip)
+        self.total.refund("*")
+
+    async def failed(self) -> None:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            await asyncio.sleep(self.delay)
+
+
+def _seconds_ru(n: int) -> str:
+    if n >= 120:
+        m = (n + 59) // 60
+        return f"{m} {_plural(m, ('минуту', 'минуты', 'минут'))}"
+    return f"{n} {_plural(n, ('секунду', 'секунды', 'секунд'))}"
+
+
+def _plural(n: int, forms: tuple[str, str, str]) -> str:
+    n = abs(n) % 100
+    if 11 <= n <= 14:
+        return forms[2]
+    return forms[0] if n % 10 == 1 else forms[1] if 2 <= n % 10 <= 4 else forms[2]
+
+
 def session_key(secret: str, password: str | None) -> str:
     """Cookie MAC key: the secret, bound to the current team password (if any)."""
     if not password:
@@ -167,6 +281,7 @@ class Auth:
         self.settings = settings
         self.people = people
         self._key = session_key(settings.secret, settings.password)
+        self._untrusted_logged = 0.0
 
     @property
     def cookie_login(self) -> bool:
@@ -218,23 +333,43 @@ class Auth:
     def session_tag(self, request: Request) -> str | None:
         """session_fingerprint of the request's cookie; None when the identity
         comes from the SSO header (there is no cookie session to end)."""
-        header = self.settings.auth_header
-        if header and (request.headers.get(header) or "").strip():
+        if self.sso_login(request) is not None:
             return None
         return session_fingerprint(request.cookies.get(COOKIE_NAME))
+
+    def proxy_trusted(self, request: Request) -> bool:
+        """Did the request come through the SSO proxy? Always, when no
+        TRACKER_AUTH_HEADER_SECRET is configured (then only the network setup
+        protects the header); else X-Tracker-Proxy-Secret must match."""
+        secret = self.settings.auth_header_secret
+        if not secret:
+            return True
+        given = header_text(request.headers.get(PROXY_SECRET_HEADER))
+        return given is not None and passwords_equal(given, secret)
+
+    def sso_login(self, request: Request) -> str | None:
+        """The SSO header's value when it is present, non-blank AND trusted."""
+        header = self.settings.auth_header
+        if not header:
+            return None
+        value = header_text(request.headers.get(header))
+        if value is None or not value.strip():
+            return None
+        if not self.proxy_trusted(request):
+            now = time.monotonic()
+            if now - self._untrusted_logged > 60:
+                self._untrusted_logged = now
+                log.warning("заголовок %s без верного %s (адрес %s) — проигнорирован: запрос пришёл не "
+                            "через доверенный SSO-прокси", header, PROXY_SECRET_HEADER, client_ip(request))
+            return None
+        return value
 
     # ── request identity ───────────────────────────────────────────────────
     def resolve(self, request: Request) -> Identity:
         header = self.settings.auth_header
         if header:
-            value = request.headers.get(header)
+            value = self.sso_login(request)
             if value is not None:
-                # ASGI headers are latin-1 decoded; proxies send UTF-8 (Cyrillic names)
-                try:
-                    value = value.encode("latin-1").decode("utf-8")
-                except (UnicodeEncodeError, UnicodeDecodeError):
-                    pass
-            if value is not None and value.strip():
                 item = self.match_header(value)
                 if item is None or not item["active"]:
                     raise CommandError(403, "forbidden",
@@ -242,6 +377,10 @@ class Auth:
                                        {"login": value.strip()[:100]})
                 return self.identity(item)
             if not self.cookie_login:
+                if (request.headers.get(header) or "").strip():  # present, but not from the proxy
+                    raise CommandError(401, "unauthenticated",
+                                       "Вход выполняется через корпоративный SSO: заголовок с логином "
+                                       "пришёл не от доверенного прокси")
                 raise CommandError(401, "unauthenticated",
                                    "Вход выполняется через корпоративный SSO: нет заголовка с логином")
         name = verify_session(self._key, request.cookies.get(COOKIE_NAME))

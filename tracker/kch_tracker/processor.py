@@ -58,12 +58,14 @@ INTERNAL_KINDS = ("import.replace",)
 class CommandError(Exception):
     """An error that maps to an HTTP status + SPEC error body."""
 
-    def __init__(self, status: int, error: str, message: str, details: dict | None = None):
+    def __init__(self, status: int, error: str, message: str, details: dict | None = None,
+                 *, headers: dict[str, str] | None = None):
         super().__init__(message)
         self.status = status
         self.error = error
         self.message = message
         self.details = details or {}
+        self.headers = headers or None  # extra response headers (e.g. Retry-After on 429)
 
     def body(self) -> dict:
         return {"ok": False, "error": self.error, "message": self.message, "details": self.details}
@@ -289,7 +291,7 @@ def _task_update(conn: sqlite3.Connection, cmd: dict, actor: str, now: str,
     result = "partial" if conflicts else "applied"
     ev = db.insert_event(conn, ts=now, actor=actor, type="task.updated", entity_id=task_id,
                          version=task["version"], payload={"changes": applied, "task": task},
-                         cmd_id=cmd["cmd_id"], result=result)
+                         cmd_id=cmd["cmd_id"], result=result, conflicts=conflicts)
     return _response(result, event=ev, task=task, conflicts=conflicts), [ev]
 
 
@@ -495,13 +497,16 @@ def execute_command(conn: sqlite3.Connection, cmd: dict, actor: str, is_admin: b
     ctype = validate_envelope(cmd, is_admin)
     found = db.event_by_cmd_id(conn, cmd["cmd_id"])
     if found is not None:
-        ev, _result = found
+        # A retry (the first response was lost): nothing changes. The conflicts of
+        # a `partial` first answer come back too, so the client can still show
+        # the conflict dialog.
+        ev, _result, conflicts = found
         task = None
         # a task id from before the last import.replace names another incarnation
         if (ev["type"].startswith("task.") and ev["entity_id"]
                 and ev["seq"] > db.last_import_seq(conn)):
             task = db.get_task(conn, ev["entity_id"])
-        return _response("duplicate", event=ev, task=task), []
+        return _response("duplicate", event=ev, task=task, conflicts=conflicts), []
     return HANDLERS[ctype](conn, cmd, actor, now or domain.now_iso(), Context(frozenset(admins)))
 
 
@@ -580,6 +585,22 @@ def _json_safe(obj: dict) -> dict:
     return out
 
 
+def _same_task(current: dict | None, raw: Mapping, title: str, now: str, tz: ZoneInfo) -> bool:
+    """Is an imported row with a tracker-allocated id the tracker's own task
+    coming back (export → edit → import)? The export writes «Создана» with
+    milliseconds, so a round trip keeps created_at exactly; a sheet that lost
+    the milliseconds still matches on the same second AND the same title."""
+    if current is None:
+        return False  # the tracker's task with this id is gone (deleted): not provable
+    raw_created = raw.get("created_at")
+    if raw_created in (None, ""):
+        return False
+    created = _normalize_created_at(raw_created, now, tz)
+    if created == current["created_at"]:
+        return True
+    return created[:19] == current["created_at"][:19] and title == current["title"]
+
+
 def _short(value: Any, n: int = 60) -> str:
     s = value if isinstance(value, str) else repr(value)
     return s if len(s) <= n else s[: n - 1] + "…"
@@ -605,6 +626,17 @@ def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: st
     warnings: list[str] = []
     # ids are never reused (SPEC §3): new ids continue after everything ever allocated
     prev_next_num = int(db.get_meta(conn, "next_task_num") or 1)
+    # Ids in [base, prev_next_num) were given out by the TRACKER since the last
+    # import. A row of the file with such an id is the same task only if it is a
+    # round trip (exported from the tracker: same «Создана» timestamp); otherwise
+    # the sheet reused a number the tracker already gave to another task — queued
+    # commands, links and the feed would silently point at the wrong task, so the
+    # row gets a new id instead. The first import ever (base None) is authoritative.
+    base = db.import_base_num(conn)
+    tracker_tasks: dict[int, dict] = {}  # num → the tracker's task (a sheet may write T-081 for T-81)
+    if base is not None and base < prev_next_num:
+        tracker_tasks = {t["num"]: t for t in db.list_tasks(conn) if base <= t["num"] < prev_next_num}
+    collisions = 0
 
     conn.execute("DELETE FROM tasks")
     conn.execute("DELETE FROM dict_items")
@@ -685,6 +717,12 @@ def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: st
             if tid is not None:
                 warnings.append(f"ID {_short(tid, 40)} повторяется или некорректен — присвоен новый")
             tid, num = None, None
+        elif (base is not None and base <= num < prev_next_num
+              and not _same_task(tracker_tasks.get(num), raw, title, now, tz)):
+            collisions += 1
+            warnings.append(f"ID {_short(tid, 40)} трекер уже выдал другой задаче после прошлого импорта — "
+                            f"строке «{_short(title, 40)}» присвоен новый ID")
+            tid, num = None, None
         else:
             used_nums.add(num)
             used_ids.add(tid)
@@ -746,10 +784,13 @@ def apply_import(conn: sqlite3.Connection, data: Any, actor: str | None, now: st
         "archived": archived,
         "dicts": {k: len(values[k]) for k in domain.KINDS},
         "loader_warnings": len(warnings),
+        "id_collisions": collisions,
     })
     ev = db.insert_event(conn, ts=now, actor=actor, type="import.done", entity_id=None, version=None,
                          payload={"summary": summary}, cmd_id=cmd_id, result="applied")
     db.set_meta(conn, "last_import_seq", str(ev["seq"]))
+    # ids from here on are the tracker's own (see the collision guard above)
+    db.set_meta(conn, "import_next_num", db.get_meta(conn, "next_task_num") or "1")
     return _response("applied", event=ev, summary=summary, warnings=warnings), [ev]
 
 

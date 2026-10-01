@@ -9,7 +9,9 @@
  *   recordRecent({kind:'task'|'page', key})   MRU list in localStorage 'kch_recent' (App records visited pages and
  *                                             opened tasks automatically)
  * Searches tasks (id / title / comment / progress / Jira / «Зависит от», archived ones last), people pages and the
- * workspace pages; empty query → «Недавние» + «Страницы». ↑↓ select, Enter opens (tasks in the side peek),
+ * workspace pages; empty query → «Недавние» + «Страницы». Ranking: an exact id («T-5», «т-12», «12» — the
+ * number counts, «T-5» finds an imported «T-05») > the person's page (query starts a name) > their tasks >
+ * title word starts > substrings (ui-helpers searchTasks / idQueryNumber / personMatch). ↑↓ select, Enter opens (tasks in the side peek),
  * Ctrl+Enter / ⌘+Enter opens a task as a full page, Esc closes (phones: an «Отмена» text button instead of
  * the «Esc» hint). Matches are underlined (<mark>).
  */
@@ -21,7 +23,7 @@ import { eraStyle } from '../core/notion.js';
 import { eraFor } from '../core/eras.js';
 import { UiIcon } from './ui-icons.js';
 import { Portal, useLayer, useFocusTrap, useFocusReturn } from './menu.js';
-import { searchTasks, highlightParts, pushRecent, taskIcon, PAGES } from './ui-helpers.js';
+import { searchTasks, highlightParts, pushRecent, taskIcon, personMatch, idQueryNumber, PAGES } from './ui-helpers.js';
 
 // ─── open state ──────────────────────────────────────────────────────────────
 
@@ -145,9 +147,18 @@ function QuickFindDialog() {
     const fq = fold(query);
     const out = [];
     const found = searchTasks(tasks, query, { limit: 12 }).map(taskItem);
-    if (found.length) out.push({ label: 'Задачи', items: found });
-    const ppl = people.filter((n) => fold(n).includes(fq)).map((n) => personItem(n, dicts, me));
-    if (ppl.length) out.push({ label: 'Люди', items: ppl });
+    const taskSection = found.length ? { label: 'Задачи', items: found } : null;
+    // people: whose name a word starts with first («иван» → Иван before «Никита Иванов»), then other matches
+    const named = people.filter((n) => fold(n).includes(fq));
+    named.sort((a, b) => Number(personMatch(b, query)) - Number(personMatch(a, query)));
+    const ppl = named.map((n) => personItem(n, dicts, me));
+    const pplSection = ppl.length ? { label: 'Люди', items: ppl } : null;
+    // ranking (UX review): an exact id first; else a person's page first when the query starts their name
+    const idFirst = idQueryNumber(query.split(/\s+/)[0]) != null && found.length;
+    const peopleFirst = !idFirst && named.some((n) => personMatch(n, query));
+    if (peopleFirst && pplSection) out.push(pplSection);
+    if (taskSection) out.push(taskSection);
+    if (!peopleFirst && pplSection) out.push(pplSection);
     const pages = PAGE_LIST.filter((p) => fold(p.title + ' ' + p.words).includes(fq)).map(pageItem);
     if (pages.length) out.push({ label: 'Страницы', items: pages });
     return out;

@@ -1067,7 +1067,9 @@ body {
   text-underline-offset: 3px;
 }
 
-/* sticky first column */
+/* sticky first column. Chrome sticks it at the scroller's CONTENT edge, i.e. --bleed (the page padding the database
+   bleeds into) to the right of the frame: once scrolled, a --bg copy of the cell (box-shadow shifted left by --bleed)
+   covers that strip, otherwise the scrolled cells showed there («Конец» left of «Задача»). */
 .nt-table > thead > tr > :first-child,
 .nt-table > tbody > tr > :first-child,
 .nt-table > tfoot > tr > :first-child {
@@ -1076,8 +1078,13 @@ body {
   z-index: 1;
 }
 .nt-table > thead > tr > :first-child { z-index: 3; }
-.nt-scroll.is-scrolled-x .nt-table > * > tr > :first-child { box-shadow: 1px 0 0 var(--divider), 4px 0 6px -4px var(--border-strong); }
-.nt-scroll.is-scrolled-x .nt-table > thead > tr > :first-child { box-shadow: inset 0 -1px 0 var(--divider), inset 0 1px 0 var(--divider), 4px 0 6px -4px var(--border-strong); }
+.nt-scroll.is-scrolled-x .nt-table > * > tr > :first-child {
+  box-shadow: 1px 0 0 var(--divider), 4px 0 6px -4px var(--border-strong), calc(-1 * var(--bleed, 0px)) 0 0 0 var(--bg);
+}
+.nt-scroll.is-scrolled-x .nt-table > thead > tr > :first-child {
+  box-shadow: inset 0 -1px 0 var(--divider), inset 0 1px 0 var(--divider), 4px 0 6px -4px var(--border-strong),
+    calc(-1 * var(--bleed, 0px)) 0 0 0 var(--bg);
+}
 
 .nt-row { transition: background var(--dur-fast) ease; }
 @media (hover: hover) { .nt-row:hover > .nt-cell { background-image: linear-gradient(var(--row-hover), var(--row-hover)); } }

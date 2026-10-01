@@ -8,6 +8,7 @@
  *   person chips or dates. Created / archived / deleted / renamed-option / era / import events have their own
  *   wording (components/format.js describeEvent). A click on an item opens the task in the side peek.
  *
+ *   Quick edits of one task by one person (adjacent, within 5 min) are folded into one item (feed-groups.js).
  *   Data: api/events?before=<seq+1>&limit=100 (newest first), «Показать ещё» pages back with before=<oldest>;
  *   new events are prepended live (store.onTx); after a re-sync (onBootstrap) the newest page is merged again.
  *   Read state: items after ui.lastVisitSeq (when the page opened) by teammates carry the unread dot; opening
@@ -18,7 +19,7 @@
  *   .feed-body > .feed-line (.feed-actor, .feed-verb, .feed-target) + .feed-time + .feed-changes > .feed-change.
  */
 import { html, useState, useEffect, useMemo, useRef } from '../lib/h.js';
-import { store, onTx, onBootstrap, useDicts, useMe, useTasks, useToday } from '../core/store.js';
+import { store, onTx, onBootstrap, useDicts, useMe, useTasks, useToday, useStore } from '../core/store.js';
 import { openTask, setQuery } from '../core/router.js';
 import * as actions from '../core/actions.js';
 import { dictItems, KIND_LABELS, formatDateTime } from '../core/model.js';
@@ -35,8 +36,9 @@ import { memo } from '../components/memo.js';
 import { usePeekList } from '../components/side-peek.js';
 import {
   FEED_TYPES, eventCategory, eventTaskIds, mergeEvents, filterEvents, isUnread, groupByDay, feedTime,
-  shortDate, changeKind, emojiParts,
+  shortDate, changeKind, emojiParts, isBeforeImport,
 } from './feed-helpers.js';
+import { groupQuickEdits } from './feed-groups.js';
 
 ensureCss('css/views/feed.css');
 
@@ -109,9 +111,11 @@ function DictItemsRow({ kind, items }) {
 
 /**
  * props: ev, dicts, unread, title (current title of the task, or null), gone (task deleted / unknown),
- * today, tick (minute bucket for the relative time). Memoized: a live event re-renders only its own item.
+ * stale (the event is from before the latest import: the id then named another task — shown with the event's
+ * own snapshot, not linked), today, tick (minute bucket for the relative time). Memoized: a live event
+ * re-renders only its own item.
  */
-const FeedItem = memo(function FeedItem({ ev, dicts, unread, title, gone, today, tick }) {
+const FeedItem = memo(function FeedItem({ ev, dicts, unread, title, gone, stale, today, tick }) {
   const d = describeEvent(ev, dicts);
   const cat = eventCategory(ev);
   const p = ev.payload || {};
@@ -135,8 +139,10 @@ const FeedItem = memo(function FeedItem({ ev, dicts, unread, title, gone, today,
         <${ChangeValue} kind=${vk} field=${kind === 'person' ? 'owner' : kind} value=${p.old} old today=${today} /><${Arrow} />
         <${ChangeValue} kind=${vk} field=${kind === 'person' ? 'owner' : kind} value=${p.new} today=${today} /></div>
       ${n ? html`<div class="feed-change feed-change--tasks"><span class="feed-change-note">Обновлено ${pluralize(n, ['задача', 'задачи', 'задач'])}:</span>
-        ${p.tasks.slice(0, 8).map((t) => html`<button key=${t.id} type="button" class="link-btn feed-task-link" title=${t.title || ''}
-          onClick=${() => openTask(t.id)}>${t.id}</button>`)}${n > 8 ? html`<span class="feed-change-note">и ещё ${n - 8}</span>` : null}</div>` : null}</div>`;
+        ${p.tasks.slice(0, 8).map((t) => (stale
+          ? html`<span key=${t.id} class="feed-task-link" title=${t.title || ''}>${t.id}</span>`
+          : html`<button key=${t.id} type="button" class="link-btn feed-task-link" title=${t.title || ''}
+          onClick=${() => openTask(t.id)}>${t.id}</button>`))}${n > 8 ? html`<span class="feed-change-note">и ещё ${n - 8}</span>` : null}</div>` : null}</div>`;
   } else if (ev.type === 'dict.changed' && d.icon !== 'sparkle' && !String(ev.entity_id || '').endsWith(':*')) {
     verb = `изменил(а) справочник «${KIND_LABELS[p.kind] || p.kind}»`;
     body = html`<${DictItemsRow} kind=${p.kind} items=${p.items} />`;
@@ -166,7 +172,7 @@ const FeedItem = memo(function FeedItem({ ev, dicts, unread, title, gone, today,
         ${taskId ? html` ${canOpen
           ? html`<button type="button" class="feed-target link-btn" onClick=${() => openTask(taskId)}
               title="Открыть задачу"><span class="feed-target-id">${taskId}</span> ${shownTitle}</button>`
-          : html`<span class="feed-target feed-target--gone" title="Задача удалена"><span class="feed-target-id">${taskId}</span> ${shownTitle}</span>`}` : null}
+          : html`<span class=${'feed-target feed-target--gone' + (stale ? ' feed-target--stale' : '')} title=${stale ? 'Событие до импорта: тогда этот ID был у другой задачи' : 'Задача удалена'}><span class="feed-target-id">${taskId}</span> ${shownTitle}</span>`}` : null}
         ${' '}<time class="feed-time" datetime=${ev.ts} title=${formatDateTime(ev.ts)} data-tick=${tick}>${feedTime(ev.ts)}</time>
         ${unread ? html`<span class="sr-only">(новое)</span>` : null}
       </div>
@@ -320,6 +326,7 @@ export default function View({ route }) {
   const meName = me ? me.name : null;
   // unread = teammates' events after the previous visit (captured when the page opened)
   const [since] = useState(() => store.getState().ui.lastVisitSeq);
+  const lastImportSeq = useStore((s) => s.lastImportSeq || 0, Object.is);
   const { events, error, end, loadingMore, more, retry } = useFeedEvents();
   useMarkRead();
 
@@ -345,15 +352,19 @@ export default function View({ route }) {
     return names;
   }, [dicts, meName]);
 
-  const shown = useMemo(() => filterEvents(events || [], { actor, mine, type }, {
+  // a burst of quick edits of one task by one person reads as one item (feed-groups.js, 5 min)
+  const shown = useMemo(() => groupQuickEdits(filterEvents(events || [], { actor, mine, type }, {
     meName, ownerOf: (id) => (byId.has(id) ? byId.get(id).owner : undefined),
-  }), [events, actor, mine, type, meName, byId]);
+  })), [events, actor, mine, type, meName, byId]);
   const groups = useMemo(() => groupByDay(shown, today), [shown, today]);
   const peekIds = useMemo(() => {
     const seen = new Set();
-    for (const ev of shown) for (const id of eventTaskIds(ev).slice(0, 1)) if (byId.has(id)) seen.add(id);
+    for (const ev of shown) {
+      if (isBeforeImport(ev, lastImportSeq)) continue;
+      for (const id of eventTaskIds(ev).slice(0, 1)) if (byId.has(id)) seen.add(id);
+    }
     return [...seen];
-  }, [shown, byId]);
+  }, [shown, byId, lastImportSeq]);
   usePeekList(peekIds);
 
   const filtered = !!(actor || mine || type !== 'all');
@@ -373,9 +384,11 @@ export default function View({ route }) {
         ${g.events.map((ev) => {
           const ids = eventTaskIds(ev);
           const tid = ev.type.startsWith('task.') ? ids[0] : null;
-          const t = tid ? byId.get(tid) : null;
+          // before the latest import the id named another incarnation: never link it to / retitle it with today's task
+          const stale = isBeforeImport(ev, lastImportSeq);
+          const t = tid && !stale ? byId.get(tid) : null;
           return html`<${FeedItem} key=${ev.seq} ev=${ev} dicts=${dicts} unread=${isUnread(ev, since, meName)}
-            title=${t ? t.title : null} gone=${!!(tid && !t)} today=${today} tick=${tick} />`;
+            title=${t ? t.title : null} gone=${!!(tid && !t)} stale=${stale} today=${today} tick=${tick} />`;
         })}
       </section>`)}
     </div>`;
@@ -385,7 +398,7 @@ export default function View({ route }) {
     <${FilterPills} actor=${actor} mine=${mine} type=${type} onChange=${setFilters} people=${people} />
     ${content}
     ${events && events.length ? html`<div class="feed-more">
-      ${end ? html`<span class="feed-end">Это все события</span>`
+      ${end ? (shown.length ? html`<span class="feed-end">Это все события</span>` : null)
         : html`<button type="button" class="btn btn--ghost feed-more-btn" onClick=${more} disabled=${loadingMore}>
           ${loadingMore ? html`<span class="spinner" aria-hidden="true"></span>` : html`<${UiIcon} name="chevron-down" size=${16} />`}Показать ещё</button>`}
     </div>` : null}

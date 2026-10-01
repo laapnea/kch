@@ -4,7 +4,8 @@
 # сигналы SIGTERM/SIGINT доходят до uvicorn напрямую).
 set -eu
 
-# База и её -wal/-shm: 0640 вместо 0644 (secret.key и так 0600).
+# Новые файлы — без доступа «прочим» (бэкапы, экспорт). Базу и её -wal/-shm
+# трекер сам создаёт с правами 0600, secret.key — тоже 0600.
 umask 027
 
 DATA_DIR="${TRACKER_DATA_DIR:-/data}"

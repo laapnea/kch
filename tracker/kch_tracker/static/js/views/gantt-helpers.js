@@ -23,7 +23,8 @@
  *   extendRange(range, side:'before'|'after', days) → {from, to} (same object when the cap is reached)
  *   includeDate(range, iso, pad=14) → {from, to} covering iso (same object when it already does)
  * Header / grid
- *   headerCells(timeline)  → [{key, x, w, label, title, isWeekend, isToday}]  day numbers | «3–9» weeks | «Сен» months
+ *   headerCells(timeline)  → [{key, x, w, label, title, isWeekend, isToday, todayAt?}]  day numbers | «3–9» weeks |
+ *                  «Сен» months (todayAt 'early'|'late': where today falls in its month → the label goes to the other side)
  *   headerMonths(timeline) → [{key, x, w, label}]   month segments «Сентябрь 2026» (month scale: years)
  *   monthLines(timeline)   → [x…] month boundaries (month scale grid lines)
  *   visibleTitle(timeline, x0, x1) → «Сентябрь 2026» | «Сентябрь — октябрь 2026» | «Декабрь 2026 — январь 2027»
@@ -49,7 +50,8 @@
  *   changedBase(base, current, patch) → [fields changed by someone else since the drag started]
  * Dependencies
  *   depLinks(rows, {rowHeight}) → [{key, from, to, d, head, y0, y1, conflict}]   elbow arrows end(dep) → start(task);
- *                  conflict: the task starts before its dependency ends (drawn in the warning color)
+ *                  conflict: the task starts before its dependency ends — drawn as a SHORT vertical drop at the
+ *                  dependency's end onto the task (never a long line back across the chart), dashed warning color
  * Warnings
  *   barWarnings(task, row) → [RU text]   Конец раньше начала / Дедлайн раньше конца / зависимость не закончена
  */
@@ -168,9 +170,11 @@ export function headerCells(tl) {
     });
   }
   if (tl.scale === 'month') {
+    // the month of today keeps its label, on the side of the cell away from the «30 сен» bubble
     return tl.columns.map((c) => ({
       key: c.iso, x: c.x, w: c.w, label: c.label, title: MONTHS_RU[monthIdx(c.iso)] + ' ' + c.iso.slice(0, 4),
       isWeekend: false, isToday: c.isToday,
+      todayAt: c.isToday && tl.todayX != null ? (tl.todayX - c.x < c.w / 2 ? 'early' : 'late') : null,
     }));
   }
   return tl.columns.map((c) => ({
@@ -397,27 +401,49 @@ export function depLinks(rows, { rowHeight = ROW_H } = {}) {
   const byId = new Map();
   for (const r of rows || []) if (r.type === 'task' && r.bar) byId.set(r.id, r);
   const out = [];
+  const BAR_H = 28;
   for (const r of byId.values()) {
     if (!r.deps || !r.deps.length) continue;
     for (const depId of r.deps) {
       const src = byId.get(depId);
       if (!src || src === r) continue;
       const h = src.h || rowHeight;
+      const th = r.h || rowHeight;
       const sx = src.bar.milestone ? src.bar.x + 8 : src.bar.x + src.bar.w;
       const sy = src.y + h / 2;
       const tx = r.bar.milestone ? r.bar.x - 8 : r.bar.x;
-      const ty = r.y + (r.h || rowHeight) / 2;
+      const txEnd = r.bar.milestone ? r.bar.x + 8 : r.bar.x + r.bar.w;
+      const ty = r.y + th / 2;
+      const down = ty > sy;
       let d;
-      if (tx - sx >= 20) {
-        d = `M${sx} ${sy}H${sx + 10}V${ty}H${tx - 2}`;
+      let head;
+      if (tx >= sx) {
+        // in order: an elbow from the end of the dependency to the start of the task (routed around when close)
+        if (tx - sx >= 20) d = `M${sx} ${sy}H${sx + 10}V${ty}H${tx - 2}`;
+        else {
+          const yb = down ? r.y : r.y + th;
+          d = `M${sx} ${sy}H${sx + 10}V${yb}H${tx - 12}V${ty}H${tx - 2}`;
+        }
+        head = `M${tx - 7} ${ty - 4}L${tx - 1} ${ty}L${tx - 7} ${ty + 4}Z`;
       } else {
-        const yb = ty > sy ? r.y : r.y + (r.h || rowHeight);
-        d = `M${sx} ${sy}H${sx + 10}V${yb}H${tx - 12}V${ty}H${tx - 2}`;
+        // CONFLICT (the task starts before its dependency ends): no long line back across the chart — a short
+        // vertical drop at the dependency's end onto the task (its bar edge when it spans that day, else its row
+        // with a stub pointing back at it); the legend explains the orange dashes
+        const half = src.bar.milestone ? 7 : BAR_H / 2;
+        const sEdge = down ? sy + half : sy - half;
+        if (sx < txEnd) {
+          const tEdge = down ? ty - (r.bar.milestone ? 7 : BAR_H / 2) : ty + (r.bar.milestone ? 7 : BAR_H / 2);
+          const tip = down ? tEdge - 1 : tEdge + 1;
+          d = `M${sx} ${sEdge}V${down ? tip - 5 : tip + 5}`;
+          head = down ? `M${sx - 4} ${tip - 6}L${sx} ${tip}L${sx + 4} ${tip - 6}Z` : `M${sx - 4} ${tip + 6}L${sx} ${tip}L${sx + 4} ${tip + 6}Z`;
+        } else {
+          d = `M${sx} ${sEdge}V${ty}H${sx - 6}`;
+          head = `M${sx - 1} ${ty - 4}L${sx - 7} ${ty}L${sx - 1} ${ty + 4}Z`;
+        }
       }
       out.push({
-        key: depId + '>' + r.id, from: depId, to: r.id, d, conflict: tx < sx,
-        head: `M${tx - 7} ${ty - 4}L${tx - 1} ${ty}L${tx - 7} ${ty + 4}Z`,
-        y0: Math.min(sy, ty, r.y), y1: Math.max(sy, ty, r.y + (r.h || rowHeight)),
+        key: depId + '>' + r.id, from: depId, to: r.id, d, conflict: tx < sx, head,
+        y0: Math.min(sy, ty, r.y), y1: Math.max(sy, ty, r.y + th),
       });
     }
   }

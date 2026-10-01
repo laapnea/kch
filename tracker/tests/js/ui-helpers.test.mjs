@@ -75,7 +75,8 @@ test('filterPills: RU pill texts, locked keys skipped, «Пусто» labels', (
     ['quality', 'Качество', 'Без статуса'],
   ]);
   assert.deepEqual(filterPills(emptyFilters()), []);
-  assert.equal(FILTER_PROPS.map((p) => p.key).join(','), 'status,stream,owner,type,priority,archived,overdue,dueWeek,quality');
+  assert.equal(FILTER_PROPS.map((p) => p.key).join(','), 'status,stream,owner,type,priority,archived,overdue,dueWeek,closedWeek,quality');
+  assert.deepEqual(filterPills({ ...emptyFilters(), closedWeek: true }).map((p) => [p.key, p.label]), [['closedWeek', 'Закрыто за неделю']]);
   assert.deepEqual(filterPills({ ...emptyFilters(), dueWeek: true }).map((p) => [p.key, p.label]), [['dueWeek', 'Дедлайн ≤ 7 дн.']]);
   const dw = FILTER_PROPS.find((p) => p.key === 'dueWeek');
   assert.equal(dw.type, 'bool');

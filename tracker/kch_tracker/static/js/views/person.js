@@ -192,7 +192,8 @@ export default function View({ route: routeProp }) {
           <${Kpi} id="overdue" value=${kpi.overdue} label="Просрочено" tone=${kpi.overdue ? 'red' : null} title="Показать просроченные"
             onClick=${() => setFilters({ ...filters, overdue: true })} />
           <${Kpi} id="week" value=${kpi.dueWeek} label="Дедлайн ≤ 7 дн." tone=${kpi.dueWeek ? 'orange' : null} title="Дедлайн в ближайшие 7 дней" />
-          <${Kpi} id="closed" value=${kpi.closedWeek} label="Закрыто за неделю" tone=${kpi.closedWeek ? 'green' : null} title="Переведены в финальный статус с понедельника" />
+          <${Kpi} id="closed" value=${kpi.closedWeek} label="Закрыто за неделю" tone=${kpi.closedWeek ? 'green' : null} title="Показать закрытые с понедельника"
+            onClick=${() => setFilters({ ...filters, closedWeek: true })} />
         </div>
       </${Callout}>
       <${DatabaseBlock} title="Задачи" titleNote=${'Ответственный: ' + name} titleHref=${dbHref}

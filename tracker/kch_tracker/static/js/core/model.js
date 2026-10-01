@@ -50,6 +50,7 @@
  *                                     noStatus, noStream, noOwner, noDates, final, archived}
  *   emptyFilters(), normalizeFilters(partial), activeFilterCount(filters),
  *   applyFilters(tasks, filters, dicts, today?) → new array (input order kept)
+ *   closedThisWeek(task, dicts, today?) → final status closed (closed_at, local day) since Monday of today's week
  *   matchesQuery(task, q)
  *   sortTasks(tasks, {key='rank', dir='asc'}, dicts) → new array (stable, nulls last in both dirs)
  *   groupTasks(tasks, field, dicts, {includeEmpty=false}) → [{value,label,color,tasks}]
@@ -719,7 +720,7 @@ const LIST_KEYS = ['stream', 'owner', 'status', 'type', 'priority'];
 export function emptyFilters() {
   return {
     stream: [], owner: [], status: [], type: [], priority: [],
-    q: '', archived: 'hide', overdue: false, dueWeek: false, quality: null,
+    q: '', archived: 'hide', overdue: false, dueWeek: false, closedWeek: false, quality: null,
   };
 }
 
@@ -738,6 +739,7 @@ export function normalizeFilters(f) {
   out.archived = ARCHIVED_MODES.includes(f.archived) ? f.archived : 'hide';
   out.overdue = truthy(f.overdue);
   out.dueWeek = truthy(f.dueWeek);
+  out.closedWeek = truthy(f.closedWeek);
   out.quality = QUALITY_KEYS.includes(f.quality) ? f.quality : null;
   return out;
 }
@@ -751,6 +753,7 @@ export function activeFilterCount(filters) {
   if (f.archived !== 'hide') n++;
   if (f.overdue) n++;
   if (f.dueWeek) n++;
+  if (f.closedWeek) n++;
   if (f.quality) n++;
   return n;
 }
@@ -775,10 +778,23 @@ function listMatch(list, value) {
 }
 
 /**
+ * «Закрыто за неделю» (stats.js kpi.closedThisWeek, the stats card's drill-down): a FINAL status whose closed_at
+ * falls on a local calendar day from Monday of today's week to today.
+ */
+export function closedThisWeek(task, dicts, today) {
+  if (!task || !task.closed_at || !isFinalStatus(task.status, dicts)) return false;
+  const tn = dayNum(today == null ? todayISO() : today);
+  const xn = dayNumberOfTimestamp(task.closed_at);
+  if (tn === null || xn === null) return false;
+  return xn <= tn && xn >= tn - weekdayOfDayNum(tn);
+}
+
+/**
  * Filter tasks (returns a new array, input order kept).
  * filters: {stream,owner,status,type,priority: string[] ('__none__' matches null; [] = any),
- *           q, archived:'hide'|'show'|'only', overdue:boolean, dueWeek:boolean, quality:null|QUALITY_KEY}
- * overdue / dueWeek use taskFlags (open tasks only: deadline < today / today ≤ deadline ≤ today+7).
+ *           q, archived:'hide'|'show'|'only', overdue:boolean, dueWeek:boolean, closedWeek:boolean, quality:null|QUALITY_KEY}
+ * overdue / dueWeek use taskFlags (open tasks only: deadline < today / today ≤ deadline ≤ today+7);
+ * closedWeek = closedThisWeek() (closed since Monday; archived ones only with archived 'show' / 'only').
  */
 export function applyFilters(tasks, filters, dicts, today) {
   const f = normalizeFilters(filters);
@@ -796,6 +812,7 @@ export function applyFilters(tasks, filters, dicts, today) {
     if (!listMatch(f.type, task.type)) continue;
     if (!listMatch(f.priority, task.priority)) continue;
     if (f.q && !matchesQuery(task, f.q)) continue;
+    if (f.closedWeek && !closedThisWeek(task, dicts, t)) continue;
     if (needFlags) {
       const fl = taskFlags(task, dicts, t);
       if (f.overdue && !fl.overdue) continue;
@@ -932,6 +949,7 @@ export function filtersToParams(filters) {
   if (f.archived !== 'hide') p.set('archived', f.archived);
   if (f.overdue) p.set('overdue', '1');
   if (f.dueWeek) p.set('dueWeek', '1');
+  if (f.closedWeek) p.set('closedWeek', '1');
   if (f.quality) p.set('quality', f.quality);
   return p;
 }
@@ -957,6 +975,7 @@ export function paramsToFilters(params) {
   raw.archived = get('archived') || 'hide';
   raw.overdue = get('overdue');
   raw.dueWeek = get('dueWeek');
+  raw.closedWeek = get('closedWeek');
   raw.quality = get('quality') || null;
   return normalizeFilters(raw);
 }

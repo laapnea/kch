@@ -230,9 +230,21 @@ test('depLinks: forward elbow, backward (conflict) route, milestones, unknown re
   assert.equal(f.d, 'M120 20H130V60H278');
   assert.equal(f.conflict, false);
   assert.equal(f.head, 'M273 56L279 60L273 64Z');
-  const b = byKey['T-2>T-3'];                       // T-3 starts before T-2 ends → routed around, conflict
+  const b = byKey['T-2>T-3'];                       // T-3 starts (and ends) before T-2 ends → conflict
   assert.equal(b.conflict, true);
-  assert.ok(b.d.startsWith('M360 60H370V80'), b.d);  // down to the top edge of T-3's row (y 80)
+  // a short drop from T-2's bottom edge (y 74) at its end (x 360) into T-3's row, a stub pointing back at it —
+  // never a line back across the chart (UX review: «unexplained long orange lines»)
+  assert.equal(b.d, 'M360 74V100H354');
+  assert.equal(b.head, 'M359 96L353 100L359 104Z');
+  // the task spans the day its dependency ends: the drop lands on the bar's top edge (arrow down)
+  const span = H.depLinks(layoutBars([
+    T({ id: 'T-1', start_date: '2026-09-28', end_date: '2026-10-02', rank: 1 }),
+    T({ id: 'T-5', start_date: '2026-09-30', end_date: '2026-10-09', depends_on: 'T-1', rank: 2 }),
+  ], tl, { dicts: DICTS, order: 'input', rowHeight: 40, groupHeight: 40 }))[0];
+  assert.equal(span.conflict, true);
+  assert.equal(span.d, 'M200 34V40');               // T-1 bottom (y 34) → T-5 top edge (y 46), tip at 45
+  assert.equal(span.head, 'M196 39L200 45L204 39Z');
+  for (const l of links) assert.ok(!/H\d+V\d+H/.test(l.conflict ? l.d : ''), 'conflicts never run back horizontally');
   const m = byKey['T-2>T-4'];                       // milestone target: arrow ends 8 px before the diamond
   assert.ok(m.d.endsWith('H' + (14 * 40 + 20 - 8 - 2)), m.d);
   assert.deepEqual(H.depLinks([]), []);

@@ -86,3 +86,36 @@ test('authEventAction: other tabs follow a logout, a login as someone else, and 
   assert.equal(authEventAction({ type: 'login', name: 'Боря', tab: 'x' }, { ...me, auth: 'unauthenticated' }), null);
   assert.equal(authEventAction(null, me), null);
 });
+
+test('a draft («Новая задача» in the peek) is sent only with the first real input; untouched → discarded', async () => {
+  boot();
+  const p = actions.createTask({ title: 'Новая задача', owner: 'Аня' }, { draft: true });
+  assert.ok(p.tempId && actions.isDraft(p.tempId));
+  assert.ok(visibleTask(store.getState(), p.tempId), 'visible on this screen at once');
+  assert.equal(store.getState().pending.length, 0, 'nothing is queued for the server');
+  // re-typing the placeholder is not an input
+  assert.equal((await actions.updateTask(p.tempId, { title: 'Новая задача' })).result, 'noop');
+  assert.equal(store.getState().pending.length, 0);
+  // the first real input creates it — with everything typed so far
+  const r = await actions.updateTask(p.tempId, { title: 'Отчёт по марафону' });
+  assert.equal(r.result, 'queued');
+  assert.equal(actions.isDraft(p.tempId), false);
+  const pending = store.getState().pending;
+  assert.equal(pending.length, 1);
+  assert.deepEqual([pending[0].type, pending[0].data.title, pending[0].data.owner], ['task.create', 'Отчёт по марафону', 'Аня']);
+  // later edits fold into the queued create as before
+  await actions.updateTask(p.tempId, { status: 'Review' });
+  assert.equal(store.getState().pending[0].data.status, 'Review');
+
+  // an untouched draft that is closed leaves nothing behind
+  const q = actions.createTask({ title: 'Новая задача' }, { draft: true });
+  assert.equal(actions.discardDraft(q.tempId), true);
+  assert.equal(visibleTask(store.getState(), q.tempId), null);
+  assert.equal(await q, null);
+  assert.equal(store.getState().pending.length, 1);
+  // a re-bootstrap keeps a draft that is on screen
+  const d = actions.createTask({ title: 'Новая задача' }, { draft: true });
+  store.dispatch({ type: A.BOOTSTRAP, data: { me: { name: 'Аня', is_admin: true, era: 'red' }, dicts: DICTS, tasks: [task('T-1')], seq: 6 } });
+  assert.ok(visibleTask(store.getState(), d.tempId), 'the draft survived the bootstrap');
+  actions.discardDraft(d.tempId);
+});

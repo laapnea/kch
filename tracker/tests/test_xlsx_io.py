@@ -267,7 +267,7 @@ def test_types_order_inactive_and_used_but_missing(res: ImportResult) -> None:
                                    "Исследование", "Устаревший тип", "AdHoc", "Спайк"]
     assert ty["Устаревший тип"]["active"] is False
     assert ty["Спайк"]["active"] is True
-    assert warn_with(res, "«Спайк»", "используется в 1 задачах", "отсутствует")
+    assert warn_with(res, "«Спайк»", "используется в 1 задаче,", "отсутствует")
 
 
 def test_streams_colors(res: ImportResult) -> None:
@@ -356,7 +356,7 @@ def test_archived_tasks_hidden_from_person_sheets_are_not_drift(res: ImportResul
 def test_person_sheet_warnings(res: ImportResult) -> None:
     assert warn_with(res, "«Аида», строка 6", "нет ID", "Стрим")
     assert warn_with(res, "«Иван», строка 9", "T-99", "нет в «Бэклог»")
-    assert warn_with(res, "Лист «Иван»", "расхожд.", "T-05", "T-11", "T-12", "T-50", "T-99")
+    assert warn_with(res, "Лист «Иван»", "6 расхождений", "T-05", "T-11", "T-12", "T-50", "T-99")   # not «расхожд.»
     assert not warn_with(res, "Лист «Юля»")
 
 
@@ -1131,3 +1131,33 @@ def test_real_workbook_known_facts() -> None:
     # export → re-import reproduces everything (in memory only)
     r2 = parse_workbook(build_workbook(r.tasks, r.dicts, today=TODAY))
     assert_round_trip(r.tasks, r.dicts, r2)
+
+
+def test_in_tasks_agrees_with_the_number():
+    """UX review #9: «используется в 1 задачах» → «в 1 задаче»."""
+    from kch_tracker.xlsx_io import _in_tasks
+    assert [_in_tasks(n) for n in (1, 2, 5, 11, 21, 22, 111)] == [
+        "в 1 задаче", "в 2 задачах", "в 5 задачах", "в 11 задачах", "в 21 задаче", "в 22 задачах", "в 111 задачах"]
+
+
+def test_import_report_is_russian_and_human_readable():
+    """UX review #9: the CLI import report — no English field names, no Python None / 'repr', no raw JSON."""
+    from kch_tracker.xlsx_io import format_import_report
+    lines = format_import_report(
+        {"tasks": 21, "active": 18, "archived": 3, "dicts": {"status": 6, "person": 2}, "ids_assigned": 2,
+         "skipped_rows": 1, "backlog_sheet": "Бэклог", "config_sheet": "⚙ Конфиг", "person_sheets": ["Аида"],
+         "ignored_sheets": ["Гант"]},
+        ["синтетическое предупреждение"],
+        [{"task_id": "T-3", "person": "Иван", "field": "status", "backlog": "Done", "sheet": "Review"},
+         {"task_id": "T-4", "person": "Иван", "field": "deadline", "backlog": None, "sheet": "2026-09-11"},
+         {"task_id": "T-5", "person": "Аида", "field": "task", "backlog": "Отчёт", "sheet": None}])
+    text = "\n".join(lines)
+    assert "Задач: 21 (активных 18, в архиве 3)" in text
+    assert "Справочники: статусы 6, исполнители 2" in text
+    assert "ID присвоены 2 задачам, 1 строка пропущена" in text
+    assert "  - синтетическое предупреждение" in text
+    assert "T-3 · Иван · Статус: в «Бэклог» «Done», на листе «Review»" in text
+    assert "T-4 · Иван · Дедлайн: в «Бэклог» пусто, на листе 11.09.2026" in text
+    assert "T-5 · Аида: задача есть в «Бэклог», нет на листе" in text
+    for bad in ("None", "'", "{", "status:", "deadline", "task:"):
+        assert bad not in text, bad

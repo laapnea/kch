@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import signal
+import sys
 import threading
 import uuid
 from contextlib import asynccontextmanager
@@ -24,10 +25,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import FileResponse
 
 from . import __version__, db, domain
-from .auth import COOKIE_MAX_AGE, COOKIE_NAME, FAILED_LOGIN_DELAY, Auth, Identity, PeopleCache
-from .config import Settings, load_settings
+from .auth import COOKIE_MAX_AGE, COOKIE_NAME, Auth, Identity, LoginGuard, PeopleCache, client_ip
+from .config import Settings, check_startup, load_settings
 from .hub import CLOSE, LOGOUT, PRESENCE, RESYNC, TX, Hub
 from .processor import CommandError, EventProcessor, malformed
+from .ratelimit import RateLimiter, retry_after_seconds
 
 log = logging.getLogger("kch_tracker.api")
 
@@ -45,6 +47,14 @@ HISTORY_LIMIT = 500
 JSON_BODY_MAX = 1_000_000
 XLSX_BODY_MAX = 30 * 1024 * 1024
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+# POST api/presence per tab (client_id): a burst of PRESENCE_BURST, then PRESENCE_RATE per
+# second; per person (all tabs/devices): PRESENCE_USER_BURST, then PRESENCE_USER_RATE per
+# second. Beyond → 429 rate_limited (+ Retry-After); `leave` is never limited.
+PRESENCE_BURST = 5
+PRESENCE_RATE = 1.0
+PRESENCE_USER_BURST = 30
+PRESENCE_USER_RATE = 5.0
+STREAM_LIMIT_RETRY_AFTER = 30
 
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
        "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
@@ -110,7 +120,7 @@ class SecurityHeadersMiddleware:
 # ─── helpers ─────────────────────────────────────────────────────────────────
 
 def error_response(err: CommandError) -> JSONResponse:
-    return JSONResponse(err.body(), status_code=err.status)
+    return JSONResponse(err.body(), status_code=err.status, headers=err.headers)
 
 
 def _media_type(request: Request) -> str:
@@ -305,12 +315,40 @@ def _install_signal_hook(on_signal: Callable[[], None]) -> Callable[[], None]:
 # ─── app factory ─────────────────────────────────────────────────────────────
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    settings = settings or load_settings()
-    hub = Hub()
+    """The app. Without `settings` (uvicorn kch_tracker.api:app / --factory) they
+    come from the TRACKER_* environment and the same start-up checks as
+    `python -m kch_tracker serve` apply (an open production start is refused)."""
+    if settings is None:
+        settings = load_settings()
+        try:
+            check_startup(settings)
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            raise SystemExit(2) from None
+    hub = Hub(max_streams_per_user=settings.max_streams_per_user, max_streams=settings.max_streams)
     processor = EventProcessor(settings, hub)
     people = PeopleCache(settings.db_path)
     auth = Auth(settings, people)
-    hub.add_listener(people.on_event)
+    login_guard = LoginGuard()
+    presence_per_client = RateLimiter(PRESENCE_BURST, PRESENCE_RATE)
+    presence_per_user = RateLimiter(PRESENCE_USER_BURST, PRESENCE_USER_RATE)
+    hub.add_listener(people.on_event)  # FIRST: the revocation below reads the fresh person list
+
+    def revoke_access(event: dict) -> None:
+        """A person deactivated / deleted / renamed (or an import replaced the
+        list): their live streams get `logout` + `resync` and close, their
+        heartbeats go — a revoked person must stop receiving the team's events
+        at once, not at their next request."""
+        if not PeopleCache.affects_people(event):
+            return
+        try:
+            active = {it["value"] for it in people.active()}
+        except Exception:  # pragma: no cover - a DB problem must not break the writer
+            log.exception("revocation: cannot read the person list")
+            return
+        hub.revoke(active)
+
+    hub.add_listener(revoke_access)
 
     def begin_shutdown() -> None:
         hub.close()
@@ -334,9 +372,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                  ", ".join(sorted(settings.admins)) or "все",
                  "вкл." if settings.demo else "выкл.",
                  "вкл." if settings.dev_pages_enabled else "выкл.")
-        if not settings.password and not settings.auth_header and not settings.demo:
-            log.warning("TRACKER_PASSWORD не задан: войти может любой, кому доступен сервер "
-                        "(допустимо только в закрытой сети / VPN)")
+        if settings.open_access and not settings.demo:
+            log.warning("TRACKER_PASSWORD не задан%s: войти может любой, кому доступен сервер, под любым "
+                        "именем (допустимо только в закрытой сети / VPN)",
+                        " (разрешено TRACKER_ALLOW_OPEN=1)" if settings.allow_open else "")
+        if settings.auth_header and not settings.auth_header_secret:
+            log.warning("SSO-заголовок %s принимается от любого, кто достучится до порта трекера: "
+                        "задайте TRACKER_AUTH_HEADER_SECRET и передавайте его из прокси в X-Tracker-Proxy-Secret",
+                        settings.auth_header)
         try:
             yield
         finally:
@@ -350,6 +393,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.hub = hub
     app.state.processor = processor
     app.state.auth = auth
+    app.state.login_guard = login_guard
     app.state.begin_shutdown = begin_shutdown
     app.add_middleware(SecurityHeadersMiddleware)
 
@@ -405,13 +449,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # SSO mode without a team password: the proxy's header is the only
             # identity; a password-less cookie would let anyone pick any name.
             raise CommandError(403, "forbidden", "Вход выполняется через корпоративный SSO")
+        ip = client_ip(request)
+        login_guard.check(ip)  # 429 when this IP (or the server) used up its failure budget
         name = body.get("name")
         item = people.get_active(name.strip()) if isinstance(name, str) else None
         if item is None or not auth.check_password(body.get("password")):
-            await asyncio.sleep(FAILED_LOGIN_DELAY)
+            await login_guard.failed()  # ~0.5 s, failed attempts one after another
             if item is None:
                 raise CommandError(401, "unauthenticated", "Такого участника нет или он неактивен")
             raise CommandError(401, "bad_password", "Неверный пароль")
+        login_guard.succeeded(ip)
         ident = auth.identity(item)
         resp = JSONResponse({"ok": True, "me": ident.to_json()})
         resp.set_cookie(COOKIE_NAME, auth.session_token(ident.name), max_age=COOKIE_MAX_AGE,
@@ -437,8 +484,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/bootstrap")
     async def bootstrap(request: Request) -> JSONResponse:
         ident = user(request)
-        tasks, dicts, seq = await asyncio.to_thread(db.snapshot, db_path())
-        return JSONResponse({"me": ident.to_json(), "dicts": dicts, "tasks": tasks, "seq": seq,
+        snap = await asyncio.to_thread(db.bootstrap_snapshot, db_path())
+        return JSONResponse({"me": ident.to_json(), "dicts": snap["dicts"], "tasks": snap["tasks"],
+                             "seq": snap["seq"], "last_import_seq": snap["last_import_seq"],
                              "server_time": domain.now_iso(), "version": __version__,
                              "admins_all": not settings.admins})
 
@@ -491,6 +539,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             garbage = True
         cid = request.query_params.get("client_id") or ""
         cid = cid if _valid_client_token(cid) else uuid.uuid4().hex
+        if not hub.can_subscribe(ident.name):
+            # every stream slot is taken: the client backs off and falls back to polling
+            raise CommandError(503, "stream_limit", "Слишком много открытых потоков событий на сервере, "
+                               "повторите позже", {"retry_after": STREAM_LIMIT_RETRY_AFTER},
+                               headers={"Retry-After": str(STREAM_LIMIT_RETRY_AFTER)})
         return StreamingResponse(
             _sse_stream(ident.name, cid, since, force_resync=since is None and garbage,
                         session=auth.session_tag(request)),
@@ -570,6 +623,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if body.get("leave") is True:
             hub.leave(ident.name, cid)
         else:
+            wait = presence_per_client.acquire((ident.name, cid))
+            if not wait:
+                wait = presence_per_user.acquire(ident.name)
+                if wait:
+                    presence_per_client.refund((ident.name, cid))
+            if wait:
+                secs = retry_after_seconds(wait)
+                raise CommandError(429, "rate_limited", "Слишком частые отметки присутствия",
+                                   {"retry_after": secs}, headers={"Retry-After": str(secs)})
             hub.heartbeat(ident.name, cid, viewing or None, session=auth.session_tag(request))
         return JSONResponse({"ok": True, "presence": hub.presence()})
 

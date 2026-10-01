@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FEED_TYPES, eventCategory, eventTaskIds, isRenameCascade, mergeEvents, filterEvents, isUnread, dayKey, dayLabel,
-  groupByDay, feedTime, shortDate, changeKind, emojiParts,
+  groupByDay, feedTime, shortDate, changeKind, emojiParts, isBeforeImport,
   SETTINGS_SECTIONS, sectionOf, DICT_TABS, usageCounts, nextColorName, moveValue, optionNameError, dictErrorText,
   importSummaryRows, driftRows, FONT_CHOICES, fontVar,
 } from '../../kch_tracker/static/js/views/feed-helpers.js';
@@ -229,4 +229,15 @@ test('default page font choices', () => {
   assert.equal(fontVar('mono'), 'var(--font-mono)');
   assert.equal(fontVar('default'), null);
   assert.equal(fontVar('weird'), null);
+});
+
+test('isBeforeImport: events at or before the latest import name a previous incarnation of the id', () => {
+  const e = (seq) => ({ seq, type: 'task.updated', entity_id: 'T-81', payload: {} });
+  assert.equal(isBeforeImport(e(5), 10), true);
+  assert.equal(isBeforeImport(e(10), 10), true);   // the import.done itself
+  assert.equal(isBeforeImport(e(11), 10), false);
+  assert.equal(isBeforeImport(e(5), 0), false);    // never imported
+  assert.equal(isBeforeImport(e(5), undefined), false);
+  assert.equal(isBeforeImport({ seq: 'x' }, 10), false);
+  assert.equal(isBeforeImport(null, 10), false);
 });

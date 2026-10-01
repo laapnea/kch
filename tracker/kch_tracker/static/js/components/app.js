@@ -5,7 +5,8 @@
  *   <div class="app [is-sidebar-collapsed] [is-sidebar-open]">
  *     <Sidebar/> <div class="sidebar-scrim"/>
  *     <div class="main" data-era=… data-theme=…>      ← era scope on person pages (topbar + page share the era)
- *       <Topbar/> <div class="main-scroll"> routed view (views/index.js, lazy + skeleton) </div>
+ *       <Topbar/> <OfflineBanner/> (offline start: the device copy is shown)
+ *       <div class="main-scroll"> routed view (views/index.js, lazy + skeleton) </div>
  *       (?task=…&full=1 → the task page replaces the scroller)
  *     </div>
  *     <BottomBar/> (phones)  <SidePeek/> (?task=…; over a dark-era person page it is dark too)
@@ -34,6 +35,7 @@ import { QuickFind, toggleQuickFind, openQuickFind, recordRecent } from './quick
 import { Toasts } from './toasts.js';
 import { ConflictDialog } from './conflict-dialog.js';
 import { EmptyState } from './empty-state.js';
+import { OfflineBanner, useShownSnapshot } from './offline-banner.js';
 import { PageSkeleton } from './skeleton.js';
 import { createTaskWith } from './new-task.js';
 import { scopeAttrs, useIsMobile } from './theme.js';
@@ -96,9 +98,10 @@ function OfflineToast() {
 
 function useOfflineToast() {
   const conn = useStore(selectConnToast, shallowEqual);
+  const copy = useShownSnapshot(); // the offline banner of the device copy already says it (and offers «Повторить»)
   const shown = useRef(false);
   useEffect(() => {
-    if (conn.status !== 'offline') {
+    if (conn.status !== 'offline' || copy) {
       if (shown.current) { dismissToast('kch-offline'); shown.current = false; }
       return undefined;
     }
@@ -110,7 +113,7 @@ function useOfflineToast() {
       });
     }, shown.current ? 0 : 2500);
     return () => clearTimeout(t);
-  }, [conn.status, conn.pending]);
+  }, [conn.status, conn.pending, copy]);
 }
 
 function useDocumentTitle(route) {
@@ -213,6 +216,7 @@ export function App() {
     <div class="sidebar-scrim" aria-hidden="true" onClick=${() => setDrawer(false)}></div>
     <div class="main" ...${scope}>
       <${Topbar} route=${route} onMenu=${openSidebar} />
+      <${OfflineBanner} />
       ${full ? html`<${SidePeek} full key="full" />`
         : html`<main class="main-scroll" ref=${scrollRef} id="main-scroll" tabindex="-1" aria-label="Страница">
           <${RoutedView} key=${viewKey} route=${route} />

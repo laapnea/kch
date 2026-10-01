@@ -824,6 +824,10 @@ def test_person_page_embedded_views_peek_order_view_menus_and_create(server, use
     n0 = max(t["num"] for t in api.tasks(archived=True))
     page.locator(".btn-new-main").click()
     page.wait_for_selector(".peek textarea.peek-title", timeout=5000)
+    # a draft until the first real input: type its title (UX review: no untouched «Новая задача» for everybody)
+    page.wait_for_function("() => document.activeElement && document.activeElement.matches('.peek textarea.peek-title')", timeout=3000)
+    page.keyboard.type("Задача с личной хронологии")
+    page.keyboard.press("Enter")
     deadline = time.monotonic() + 10
     while max(t["num"] for t in api.tasks(archived=True)) == n0 and time.monotonic() < deadline:
         time.sleep(0.1)

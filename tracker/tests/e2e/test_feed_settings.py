@@ -189,7 +189,7 @@ def test_feed_describes_every_kind_of_event(server, user):
 
     imp = page.locator('.feed-item[data-event-type="import.done"]')
     assert imp.locator(".feed-system-icon").count() == 1
-    assert "Данные загружены из Excel" in imp.inner_text()
+    assert "Загружены демо-данные" in imp.inner_text()          # the demo seed (not «из Excel», UX review)
     assert page.locator(".feed-end").inner_text() == "Это все события"
     snap(page, "feed-desktop-light")
 

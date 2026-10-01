@@ -7,6 +7,9 @@
  *   createTaskWith(defaults = {}, {open=true, full=false, title='Новая задача'}) → Promise<task|null>
  *       actions.createTask({title, ...defaults}); the temp task is visible at once, the side peek opens on
  *       it (open) with the title selected for typing (router follows the temp id to the real id).
+ *       With the peek (open) it is a DRAFT (actions.createTask {draft}): saved for everybody on the first real
+ *       input (a typed title, any property); closing the peek before that leaves nothing behind (Esc, ×, Back,
+ *       another task) — no more «Новая задача» junk in everybody's table.
  *   NewTaskButton({defaults={}, label='Создать', templates?, onCreated?})
  *       Notion-blue split button «Создать ▾»: main part = createTaskWith(defaults); the caret opens
  *       «Шаблоны» (useTemplates(defaults)): «Пустая задача», «Задача в моём стриме» (owner = me,
@@ -19,7 +22,7 @@
 import { html, useState, useRef, useEffect } from '../lib/h.js';
 import { useMe, useTasks } from '../core/store.js';
 import * as actions from '../core/actions.js';
-import { openTask } from '../core/router.js';
+import { openTask, getRoute, subscribeRoute } from '../core/router.js';
 import { eraStyle } from '../core/notion.js';
 import { UiIcon } from './ui-icons.js';
 import { Popover, Menu, usePopover } from './menu.js';
@@ -36,12 +39,24 @@ export function consumeTitleFocus(id) {
 
 export function createTaskWith(defaults = {}, { open = true, full = false, title = DEFAULT_TITLE } = {}) {
   const data = { ...defaults, title: defaults.title || title };
-  const p = actions.createTask(data);
+  const p = actions.createTask(data, { draft: open });
   if (open && p.tempId) {
     requestTitleFocus(p.tempId);
     openTask(p.tempId, { full });
+    discardWhenLeft(p.tempId);
   }
   return p;
+}
+
+/** The peek left the draft (closed, Back, another task) while it is still untouched → drop it. */
+function discardWhenLeft(tempId) {
+  let seen = getRoute().taskId === tempId;
+  const off = subscribeRoute((r) => {
+    if (r.taskId === tempId) { seen = true; return; }
+    if (!seen) return;
+    off();
+    if (actions.isDraft(tempId)) actions.discardDraft(tempId);
+  });
 }
 
 export function useTemplates(defaults = {}) {

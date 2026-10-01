@@ -70,7 +70,9 @@
  *   overlay:{[id]:{[field]:{value, cmdId}}}, pendingCreates:{[cmdId]:tempTask}, seq, conn:{status, mode},
  *   pending:[cmd…], presence:[{name,clients,viewing}], conflicts:[…], toasts:[…], loaded,
  *   needsResync, idMap:{[tempId]:realId}, tombstones:{[id]:true}, serverTime, version, adminsAll, toastSeq,
- *   conflictSeq, txLog:{from, events:[…]} (events applied after seq `from`, last TX_LOG_MAX), staleBoot }
+ *   conflictSeq, txLog:{from, events:[…]} (events applied after seq `from`, last TX_LOG_MAX), staleBoot,
+ *   lastImportSeq (seq of the latest import.done: task events at or before it name a previous incarnation
+ *   of the id — an import recreates every task — so the feed must not link / retitle them) }
  *
  * Rules implemented:
  * - tx with seq ≤ state.seq → ignored (same state object returned); else applied and state.seq = seq.
@@ -78,7 +80,7 @@
  *   deleted ids are tombstoned (ids are never reused) until the next BOOTSTRAP.
  * - dict.changed / dict.renamed (+ cascaded task snapshots) / dict.deleted update dicts;
  *   a person item change updates me.era / me.name when it is «me».
- * - import.done → needsResync = true.
+ * - import.done → needsResync = true, lastImportSeq = its seq (BOOTSTRAP sets it from last_import_seq).
  * - BOOTSTRAP never moves seq backwards (see above).
  * - CMD_RESULT never advances seq (events between would be skipped); a dict event carried in a
  *   response is applied only if its seq is still ahead of state.seq (SSE will re-deliver it anyway).
@@ -142,6 +144,7 @@ export function initialState() {
     conflictSeq: 0,
     txLog: { from: 0, events: [] },
     staleBoot: 0,
+    lastImportSeq: 0,
   };
 }
 
@@ -510,8 +513,11 @@ function applyEventBody(s, ev, ctx) {
       return applyDictRename(s, p, ctx);
     case 'dict.deleted':
       return applyDictDelete(s, p);
-    case 'import.done':
-      return s.needsResync ? s : { ...s, needsResync: true };
+    case 'import.done': {
+      const seq = evSeq(ev);
+      const lastImportSeq = Number.isFinite(seq) && seq > (s.lastImportSeq || 0) ? seq : (s.lastImportSeq || 0);
+      return s.needsResync && lastImportSeq === s.lastImportSeq ? s : { ...s, needsResync: true, lastImportSeq };
+    }
     default:
       return s;
   }
@@ -581,6 +587,7 @@ export function reduce(state, action) {
         serverTime: d.server_time ?? null,
         version: d.version ?? null,
         adminsAll: !!d.admins_all,
+        lastImportSeq: Number.isFinite(Number(d.last_import_seq)) && d.last_import_seq != null ? Number(d.last_import_seq) : 0,
         txLog: { from: dSeq, events: [] },
         staleBoot: 0,
       };

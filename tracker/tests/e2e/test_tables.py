@@ -462,7 +462,7 @@ def test_person_page_era_scope_kpis_and_linked_views(server, user):
         "progress": sum(1 for t in live if t["status"] == "In Progress"),
         "overdue": sum(1 for t in live if t["status"] not in fin and dl(t) and dl(t) < today),
         "week": sum(1 for t in live if t["status"] not in fin and dl(t) and today <= dl(t) <= today + dt.timedelta(days=7)),
-        "closed": sum(1 for t in ivan if t["status"] in fin and t["closed_at"]
+        "closed": sum(1 for t in live if t["status"] in fin and t["closed_at"]
                       and week_start <= (dt.datetime.fromisoformat(t["closed_at"].replace("Z", "+00:00")).astimezone(dt.timezone(dt.timedelta(hours=3))).date()) <= today),
     }
     got = {k: int(page.locator(f'.kt-kpis [data-kpi="{k}"] .kpi-value').inner_text()) for k in expect}
@@ -478,6 +478,12 @@ def test_person_page_era_scope_kpis_and_linked_views(server, user):
         page.wait_for_function("(n) => document.querySelectorAll('.kt-table tr.nt-row').length === n", arg=expect["overdue"], timeout=5000)
     page.locator(".filter-pills .pill--reset").click()
     page.wait_for_function("() => !location.hash.includes('overdue')", timeout=5000)
+    # «Закрыто за неделю» filters the linked view to exactly those tasks (UX review: card ≠ drill-down)
+    page.locator('.kt-kpis [data-kpi="closed"]').click()
+    page.wait_for_function("() => location.hash.includes('closedWeek=1')", timeout=5000)
+    page.wait_for_function("(n) => document.querySelectorAll('.kt-table tr.nt-row').length === n", arg=expect["closed"], timeout=5000)
+    page.locator(".filter-pills .pill--reset").click()
+    page.wait_for_function("() => !location.hash.includes('closedWeek')", timeout=5000)
 
     # view tabs switch the linked view in place (?view=…): board / timeline embedded or linked with owner=Иван
     for tab, kind, route in (("Доска", "board", "kanban"), ("Хронология", "timeline", "gantt")):

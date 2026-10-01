@@ -16,6 +16,7 @@
  *   .conn-status-btn         the «Повторить» button inside the connection line (.conn-status is the live region)
  *   .topbar-conn             compact connection line in the topbar (phones only: the sidebar is off-canvas)
  *   .qf-cancel               «Отмена» of the full-screen Quick Find (phones)
+ *   .offline-banner          offline start: «Нет связи с сервером. Показаны данные, сохранённые на этом устройстве …»
  */
 
 /* ── layout helpers ─────────────────────────────────────────────────────────────── */
@@ -61,8 +62,10 @@ span.checkbox { display: inline-block; cursor: inherit; }
 .nt-cell .link-btn, .prop-value .link-btn { font-weight: 400; }
 
 .nt-row.is-flash > .nt-cell { animation: kch-row-flash 2.5s ease-out; }
+/* OPAQUE tint (accent over --bg): the sticky «Задача» cell must keep covering the cells scrolled under it —
+   a translucent --accent-soft let them show through the title while the row flashed */
 @keyframes kch-row-flash {
-  0%, 30% { background-color: color-mix(in srgb, var(--accent-soft) 100%, var(--bg)); }
+  0%, 30% { background-color: color-mix(in srgb, var(--accent-btn) 16%, var(--bg)); }
   100% { background-color: var(--bg); }
 }
 
@@ -139,6 +142,8 @@ textarea.block-text::placeholder { color: var(--text-faint); }
 .peek-header .avatar-stack { margin-right: 4px; }
 
 /* ── sidebar ────────────────────────────────────────────────────────────────────── */
+/* a page without sub-pages («Статистика»): no toggle to open onto «Нет вложенных страниц», but the same indent */
+.sidebar-toggle.is-spacer { visibility: hidden; pointer-events: none; }
 button.sidebar-row { width: calc(100% - 16px); text-align: left; }
 .sidebar-row .kbd { flex: none; }
 .sidebar-row--empty { cursor: default; height: 26px; }
@@ -297,3 +302,55 @@ button.bottombar-item { font: inherit; font-size: 11px; font-weight: 500; }
 /* Page({theme}) wrapper (ThemeScope around cover + page) */
 .page-scope { display: flex; flex-direction: column; min-height: 100%; }
 .page-scope > .page--fill { flex: 1 1 auto; height: auto; }
+
+/* ── offline start: the device copy is on screen (components/offline-banner.js) ───── */
+.offline-banner {
+  flex: none;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 16px;
+  border-radius: 0;
+  box-shadow: inset 0 -1px 0 var(--divider);
+  line-height: 20px;
+}
+.offline-banner-icon { flex: none; margin-top: 1px; color: var(--c-text); }
+.offline-banner-text { flex: 1 1 auto; min-width: 0; }
+.offline-banner .offline-banner-retry { flex: none; margin: -2px 0 -2px auto; }
+@media (max-width: 899px) {
+  .offline-banner { padding: 8px 12px; font-size: 13px; line-height: 18px; }
+  .offline-banner-more { display: none; }       /* phones: the short version (the peek / topbar also say «Офлайн») */
+  .main:has(> .offline-banner) .topbar-conn { display: none; }   /* the banner says it: room for the breadcrumbs */
+  .offline-banner .offline-banner-retry { min-height: 36px; }
+}
+
+/* ── side peek on phones: the connection line under the header (the sidebar status is off-canvas and the
+   full-screen peek covers the topbar) + a header that keeps «✅ / T-12» readable ─────────────────────── */
+.peek-conn { flex: none; margin: 0 12px 6px; padding: 0; }
+.peek-conn .conn-status-btn {
+  min-height: 36px;
+  padding: 4px 10px;
+  background: var(--block-yellow-bg);
+  font-size: 13px;
+}
+.peek-conn.conn-status--connecting .conn-status-btn { background: var(--callout-bg); }
+@container app (max-width: 899px) {
+  .peek-header > .peek-expand { display: none; }          /* the peek already is the whole screen */
+  .peek-header .breadcrumbs { flex: 0 1 auto; min-width: 0; }
+  .peek-header .crumb { max-width: none; }
+  .peek-header .peek-crumb-db { display: none; }          /* «✅ / T-81» instead of «За… / T…» */
+}
+
+/* ── phones: a database page's title + description took ~¼ of the screen above the first row (UX review #13):
+   the description (the same sentence on every visit) is dropped, other pages keep two lines of it ─────────── */
+@container app (max-width: 899px) {
+  .page--db .page-desc { display: none; }
+  .page--db .page-header { margin-bottom: 4px; }
+  .page:not(.page--db) .page-desc {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    font-size: var(--fs-sm);
+  }
+}
