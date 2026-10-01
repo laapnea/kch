@@ -44,7 +44,7 @@ from .db import dumps
 log = logging.getLogger("kch_tracker.hub")
 
 SUBSCRIBER_QUEUE_SIZE = 1000
-PRESENCE_TTL = 75.0
+PRESENCE_TTL = 45.0
 PRESENCE_SWEEP_INTERVAL = 5.0
 # Heartbeat entries kept per user (tabs/devices); beyond it the entry closest
 # to expiry is evicted. Bounds the cost of presence() and the frame size no

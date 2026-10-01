@@ -34,7 +34,7 @@
  * when polling recovers after an outage). `resync` frame / events.resync / import.done (state.needsResync)
  * → re-bootstrap keeping overlay & outbox; a server whose seq went BACK (restored backup) → hard resync
  * (RESET + BOOTSTRAP + re-queue the outbox). 'online' / visible tab / pageshow → reconnect at once
- * if the stream is dead; 'offline' → status offline. Presence: POST api/presence every 30 s and on
+ * if the stream is dead; 'offline' → status offline. Presence: POST api/presence every 15 s and on
  * setViewing(); {leave:true} (keepalive) on pagehide.
  */
 import { store, S, setUi } from './store.js';
@@ -47,7 +47,7 @@ export const SSE_RETRY_WHILE_POLLING_MS = 60000;
 export const FAILURE_WINDOW_MS = 60000;
 export const FAILURES_TO_POLL = 3;
 export const HELLO_TIMEOUT_MS = 10000;
-export const HEARTBEAT_MS = 30000;
+export const HEARTBEAT_MS = 15000;
 export const TX_BATCH_MS = 16;
 export const EVENTS_PAGE = 1000;
 export const CLIENT_ID_KEY = 'kch_client_id';
@@ -508,7 +508,7 @@ function sendHeartbeat() {
     })
     .catch((e) => {
       // 429: heartbeats too frequent (fast peek browsing) — send the LATEST state once the server allows it,
-      // so the «viewing» others see does not stay stale until the next 30 s beat; anything else: best effort
+      // so the «viewing» others see does not stay stale until the next 15 s beat; anything else: best effort
       if (e && e.status === 429 && st.active && gen === st.gen && !st.heartbeatRetry) {
         const secs = Math.min(30, Math.max(1, Number(e.details && e.details.retry_after) || 1));
         st.heartbeatRetry = setTimeout(() => { st.heartbeatRetry = null; sendHeartbeat(); }, secs * 1000);

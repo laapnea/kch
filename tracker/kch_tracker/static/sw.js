@@ -24,7 +24,7 @@
 /* eslint-env serviceworker */
 'use strict';
 
-const VERSION = '1.1.0-notion-4';
+const VERSION = '1.1.0-notion-5';
 const PREFIX = 'kch-shell-';
 const CACHE = PREFIX + VERSION;
 const NETWORK_TIMEOUT_MS = 4000;
