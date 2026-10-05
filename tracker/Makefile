@@ -6,6 +6,7 @@
 #   make docker                  собрать образ kch-tracker:1.0.0
 #   make wheels                  колёса для офлайн-сборки образа (python:3.12-slim)
 #   make wheels-host             колёса для офлайн-установки в venv на такой же ОС/Python
+#   make vps-bundle              офлайн-архив для VPS: dist/kch-tracker-vps-<версия>.tar.gz
 #   make loadtest USERS=100      нагрузочный тест против URL (по умолчанию локальный dev)
 #
 # Корпоративное зеркало/УЦ: make docker PIP_INDEX_URL=… PIP_TRUSTED_HOST=… PIP_CERT=/path/ca.pem
@@ -31,10 +32,10 @@ PIP_ENV    = $(if $(PIP_INDEX_URL),-e PIP_INDEX_URL=$(PIP_INDEX_URL)) \
              $(if $(PIP_TRUSTED_HOST),-e PIP_TRUSTED_HOST=$(PIP_TRUSTED_HOST)) \
              $(if $(PIP_CERT),-v $(abspath $(PIP_CERT)):/tmp/pip-ca.pem:ro -e PIP_CERT=/tmp/pip-ca.pem)
 
-.PHONY: help dev test e2e demo docker wheels wheels-host loadtest
+.PHONY: help dev test e2e demo docker wheels wheels-host vps-bundle loadtest
 
 help:
-	@sed -n '2,10p' Makefile
+	@sed -n '2,11p' Makefile
 
 dev:
 	TRACKER_DATA_DIR=$(DATA) $(PY) -m kch_tracker serve --demo --host 127.0.0.1 --port $(PORT)
@@ -65,6 +66,14 @@ wheels:
 
 wheels-host:
 	$(PY) -m pip wheel --no-cache-dir -w wheels . "setuptools>=64" wheel
+
+# Архив для установки на внешний сервер одной командой (deploy/vps/README.md): установщик,
+# шаблоны и колёса всех зависимостей для Debian 12 (cp311) и Ubuntu 24.04 (cp312).
+VPS_PIP_ENV = $(if $(PIP_INDEX_URL),PIP_INDEX_URL=$(PIP_INDEX_URL)) \
+              $(if $(PIP_TRUSTED_HOST),PIP_TRUSTED_HOST=$(PIP_TRUSTED_HOST)) \
+              $(if $(PIP_CERT),PIP_CERT=$(abspath $(PIP_CERT)))
+vps-bundle:
+	env PY=$(PY) $(strip $(VPS_PIP_ENV)) bash scripts/build_vps_bundle.sh
 
 loadtest:
 	$(PY) scripts/loadtest.py --url $(URL) --users $(USERS) --edits $(EDITS)
