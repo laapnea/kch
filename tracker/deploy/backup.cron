@@ -1,0 +1,23 @@
+# КЧ Трекер — ночной бэкап базы (онлайн, сервер не останавливается).
+# Команда `backup` делает копию через SQLite backup API, проверяет
+# integrity_check и хранит 30 последних файлов tracker-YYYYmmdd-HHMMSS.sqlite3.
+#
+# Установка:  sudo cp deploy/backup.cron /etc/cron.d/kch-tracker-backup
+#             sudo chmod 644 /etc/cron.d/kch-tracker-backup
+# Оставьте ОДНУ из строк ниже (venv+systemd ИЛИ docker compose).
+# Итог и ошибки пишутся в syslog/journal с тегом kch-tracker-backup:
+#   journalctl -t kch-tracker-backup
+# Восстановление: остановить трекер, скопировать нужный файл поверх
+# tracker.sqlite3 (удалив tracker.sqlite3-wal/-shm), запустить.
+
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# m  h  dom mon dow  user  command
+
+# 1) Установка в venv (deploy/kch-tracker.service, deploy/install.sh):
+30 2 * * *  kch  umask 077; /opt/kch-tracker/venv/bin/python -m kch_tracker --data-dir /var/lib/kch-tracker backup /var/backups/kch-tracker --keep 30 2>&1 | logger -t kch-tracker-backup
+
+# 2) Docker compose (каталог с docker-compose.yml — /opt/kch-tracker/tracker;
+#    бэкапы попадают в ./backups рядом с ним):
+#30 2 * * *  root  cd /opt/kch-tracker/tracker && docker compose exec -T kch-tracker sh -c 'umask 077; exec python -m kch_tracker backup /backups --keep 30' 2>&1 | logger -t kch-tracker-backup

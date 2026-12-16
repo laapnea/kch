@@ -1,0 +1,462 @@
+/*
+ * views/gantt.css — «Хронология» (views/gantt.js). Builds on the .tl-* primitives of app.css (TIMELINE section)
+ * and uses ONLY tokens of themes.css, so it is right in light, dark and inside any era ThemeScope.
+ *
+ * Structure (one scroll container for both axes):
+ *   .tl(.has-table .tl--day|week|month .tl--embedded .is-dragging .is-resizing)
+ *     .tl-controls  title · «Без сроков · N» · scale ▾ · ‹ Сегодня › · switch «Показать таблицу»
+ *     .tl-body (bleeds to the right frame edge like the table) > .tl-scroll > .tl-inner (flex)
+ *       .tl-left-table (sticky left) > .tl-left-head (sticky top) + .tl-left-body > .tl-left-row (translateY)
+ *       .tl-canvas > .tl-header (sticky top: .tl-months with sticky labels + .tl-days) + .tl-grid
+ *         .tl-grid--day|week|month  CSS-background day lines + weekend bands (--tl-ppd, --tl-col, --tl-week-x)
+ *         .tl-mline (month scale) · svg.tl-deps · .tl-today · .tl-row(--group --undated .is-flash .is-drag-row)
+ *           .tl-bar(.tl-bar--<c> .is-overdue .is-final .is-archived .is-dragging .is-flash .is-clipped-l/-r .is-tiny)
+ *           .tl-milestone · .tl-outside-label([data-under]) · .tl-deadline · .tl-bar-ghost · .tl-drag-label · .tl-offscreen
+ *           · .tl-edge-wrap > .tl-edge--before/--after (row[data-off=l|r]: bar scrolled out of view) · .tl-plan-ghost
+ *     .tl-legend (dependency lines: «→ зависит от», «⇣ начата до конца зависимости»)
+ *     .tl-empty (no dated tasks)      .tl-card (hover card, portal: position fixed)
+ */
+
+.tl {
+  container: tl / inline-size;            /* the left table adapts to the timeline's own width (page / person page) */
+  --tl-row: 40px;
+  --tl-head: 52px;
+  --tl-months-h: 24px;
+  --tl-line: color-mix(in srgb, var(--divider) 65%, transparent);
+}
+.tl-body { --tl-left-w: 0px; }
+.tl.has-table .tl-body { --tl-left-w: 460px; }
+.db--fill > .tl { flex: 1 1 auto; min-height: 0; }
+.tl--loading { min-height: 320px; }
+
+/* ── controls ─────────────────────────────────────────────────────────────── */
+.tl-controls { gap: 2px; }
+.tl-controls .tl-title { font-variant-numeric: tabular-nums; }
+.tl-scale { margin-right: 2px; }
+.tl-undated-btn { margin-right: 6px; }
+.tl-table-toggle { margin-left: 10px; }
+.tl-today-btn { color: var(--text); }
+
+/* ── body & the single scroll container ───────────────────────────────────── */
+.tl-body {
+  position: relative;
+  margin-right: calc(-1 * var(--bleed, 0px));   /* run to the frame edge (Notion collection views) */
+}
+.tl-scroll {
+  flex: 1 1 auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: auto;
+}
+.tl-inner {
+  display: flex;
+  align-items: stretch;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+}
+.tl.is-dragging, .tl.is-dragging * { cursor: grabbing !important; }
+.tl.is-resizing, .tl.is-resizing * { cursor: ew-resize !important; }
+.tl .tl-bar-handle { cursor: ew-resize; }
+
+/* ── left property table (sticky) ─────────────────────────────────────────── */
+.tl .tl-left-table {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  flex: none;
+  width: var(--tl-left-w);
+  background: var(--bg);
+  transition: box-shadow var(--dur-fast) ease;
+}
+.tl .tl-left-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: var(--tl-head);
+  padding: 0;
+  gap: 0;
+  align-items: stretch;
+  background: var(--bg);
+  font-size: var(--fs-sm);
+}
+.tl-lh {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+}
+.tl-lh + .tl-lh { box-shadow: inset 1px 0 0 var(--divider); }
+.tl-lh .ui-icon { flex: none; color: var(--text-muted); margin-bottom: 2px; }
+.tl-lh--title, .tl-lc--title { flex: 1 1 auto; }
+.tl-lh--owner, .tl-lc--owner { flex: none; width: 132px; }
+.tl-lh--status, .tl-lc--status { flex: none; width: 128px; }
+.tl-left-body { position: relative; }
+.tl .tl-left-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: 0;
+  gap: 0;
+  transition: transform var(--dur) var(--ease);
+}
+@media (hover: hover) { .tl .tl-left-row:not(.tl-left-row--group):hover { background: var(--row-hover); } }
+.tl-left-row > .nt-cell {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  min-width: 0;
+  padding: 0 8px;
+  border-bottom: 0;
+  background: transparent;
+  line-height: 20px;
+}
+.tl-left-row > .nt-cell + .nt-cell { box-shadow: inset 1px 0 0 var(--divider); border-right: 0; }
+.tl-left-row > .nt-cell:first-child { border-right: 0; }
+.tl-left-row > .nt-cell--title .nt-title { min-width: 0; flex: 1 1 auto; }
+.tl-left-row > .nt-cell--title .open-chip { top: 8px; }
+.tl-left-row.is-archived .nt-title-text { text-decoration: line-through; text-decoration-color: var(--text-faint); color: var(--text-faint); }
+.tl-left-row.is-pending { color: var(--text-muted); }
+.tl .tl-left-row--group, .tl-group-label { gap: 6px; padding-left: 4px; font-weight: 500; }
+.tl-group-name { font-weight: 500; }
+.tl-scroll.is-scrolled-x .tl-left-table { box-shadow: 1px 0 0 var(--divider), 4px 0 6px -4px var(--border-strong); }
+
+/* ── header: months (sticky labels) + days ────────────────────────────────── */
+.tl .tl-header { z-index: 3; height: var(--tl-head); }
+.tl-months { position: relative; height: var(--tl-months-h); }
+.tl-month {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  box-shadow: inset 1px 0 0 var(--tl-line);
+}
+.tl-month:first-child { box-shadow: none; }
+.tl-month-label {
+  position: sticky;
+  left: calc(var(--tl-left-w) + 8px);
+  display: inline-block;
+  padding: 5px 8px 0;
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.tl-days { position: relative; height: calc(var(--tl-head) - var(--tl-months-h)); }
+.tl .tl-day { font-size: var(--fs-xs); }
+.tl .tl-day.is-today { color: transparent; }
+/* months: the month of today keeps its label, beside the bubble (headerCells todayAt) — it used to vanish under it */
+.tl--month .tl-day.is-today { color: var(--text-muted); }
+.tl--month .tl-day.is-today[data-today="early"] { justify-content: flex-end; padding-right: 8px; }
+.tl--month .tl-day.is-today[data-today="late"] { justify-content: flex-start; padding-left: 8px; }
+.tl--week .tl-day, .tl--month .tl-day { box-shadow: inset 1px 0 0 var(--tl-line); }
+.tl .tl-today-bubble { z-index: 2; }
+
+/* ── grid (CSS-background days / weeks + weekend bands) ───────────────────── */
+.tl .tl-grid { min-height: calc(100% - var(--tl-head)); background-image: none; }   /* the grid runs to the bottom */
+.tl .tl-grid--day, .tl .tl-grid--week {
+  background-image:
+    linear-gradient(to right, var(--tl-line) 1px, transparent 1px),
+    linear-gradient(to right, transparent calc(var(--tl-ppd) * 5), var(--timeline-weekend) calc(var(--tl-ppd) * 5));
+  background-size: var(--tl-col) 100%, calc(var(--tl-ppd) * 7) 100%;
+  background-position: 0 0, var(--tl-week-x, 0px) 0;
+}
+.tl-mline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--tl-line); pointer-events: none; }
+.tl .tl-today { z-index: auto; }          /* under the bars (rows paint later), above the grid */
+.tl .tl-deps { overflow: visible; }
+/* the task starts before its dependency ends: a short dashed drop (gantt-helpers depLinks), see the legend */
+.tl-deps .is-conflict { color: var(--warning); opacity: .85; }
+.tl-deps .is-conflict .tl-dep { stroke-dasharray: 3 2; }
+
+/* the canvas is ONE stacking layer below the sticky left table (z-index 4): a dragged bar, its ghost and date label,
+   deadline ticks — nothing inside the grid can paint over the table any more (UX review: bars over the table) */
+.tl .tl-canvas { z-index: 0; }
+
+/* legend of the dependency lines (next to the title; only when there are lines) */
+.tl-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin-right: auto;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: help;
+}
+.tl-legend-item { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.tl-legend-key { flex: none; overflow: visible; color: var(--text-faint); }
+.tl-legend-item.is-conflict .tl-legend-key { color: var(--warning); }
+.tl-legend-item.is-conflict .tl-dep { stroke-dasharray: 3 2; }
+.tl-controls .tl-title:has(+ .tl-legend) { margin-right: 0; }
+.tl-controls .tl-title + .tl-legend { margin-left: 12px; }
+
+/* ── rows ─────────────────────────────────────────────────────────────────── */
+.tl .tl-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  transition: transform var(--dur) var(--ease);
+}
+.tl .tl-row.is-drag-row { z-index: 2; }   /* above the other rows, below the sticky header (3) */
+.tl .tl-row--group { box-shadow: inset 0 1px 0 var(--divider); }
+@media (hover: hover) { .tl .tl-row--group:hover { background: transparent; } }
+.tl-group-label {
+  position: sticky;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding-right: 8px;
+  background: var(--bg);
+}
+.tl-row--undated { cursor: cell; }
+
+/* ── bars ─────────────────────────────────────────────────────────────────── */
+.tl .tl-bar {
+  gap: 4px;
+  overflow: clip;                         /* clips the sticky title without becoming a scroll container */
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  outline: none;
+  transition: box-shadow var(--dur-fast) ease, opacity var(--dur-fast) ease;
+}
+.tl .tl-bar:focus-visible, .tl .tl-milestone:focus-visible { box-shadow: 0 0 0 2px var(--focus), var(--shadow-card); }
+.tl .tl-bar.is-overdue { box-shadow: 0 0 0 1px var(--color-red), var(--shadow-card); }
+/* the title stays in view while the bar is scrolled past its start (Notion) */
+.tl-bar-content {
+  position: sticky;
+  left: calc(var(--tl-left-w) + 10px);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  /* the part of the bar right of the visible grid start (--tl-shift: set by gantt.js on bars scrolled past their start) */
+  max-width: max(0px, calc(var(--bw, 100%) - 20px - var(--tl-shift, 0px)));
+}
+.tl-bar-content .tl-bar-label { white-space: nowrap; }
+.tl-bar-icon { flex: none; color: var(--color-red); }
+.tl-bar-warn { margin-right: 0; }
+.tl .tl-bar.is-final, .tl .tl-milestone.is-final { opacity: .55; }
+.tl .tl-bar.is-archived, .tl .tl-milestone.is-archived { opacity: .45; }
+.tl .tl-bar.is-archived .tl-bar-label { text-decoration: line-through; }
+.tl .tl-bar.is-pending { opacity: .6; }
+.tl .tl-bar.is-clipped-l { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.tl .tl-bar.is-clipped-r { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.tl .tl-bar.is-tiny { padding: 0; min-width: 6px; }
+.tl .tl-bar.is-tiny .tl-bar-label, .tl .tl-bar.is-tiny .tl-bar-icon, .tl .tl-bar.is-tiny .tl-bar-warn { display: none; }
+.tl .tl-bar.is-dragging { z-index: 3; opacity: 1; box-shadow: var(--shadow-menu); transition: none; }
+/* a teammate's change: the bar glides to its new place and glows for a moment */
+.tl .tl-bar.is-flash {
+  transition: left .45s var(--ease), width .45s var(--ease), box-shadow var(--dur) ease;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-btn) 50%, transparent), var(--shadow-card);
+}
+.tl .tl-milestone.is-flash { transition: left .45s var(--ease); }
+/* resize handles: 10 px hit area at each edge, the visible 4 px pill inside */
+.tl .tl-bar-handle {
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  border-radius: 0;
+  background: none;
+}
+.tl .tl-bar-handle::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--c-fg) 45%, transparent);
+}
+.tl .tl-bar-handle--start { left: 0; }
+.tl .tl-bar-handle--start::after { left: 3px; }
+.tl .tl-bar-handle--end { right: 0; }
+.tl .tl-bar-handle--end::after { right: 3px; }
+.tl.is-resizing .tl-bar.is-dragging .tl-bar-handle { opacity: 1; }
+@media (hover: none) { .tl .tl-bar-handle { display: none; } }
+
+.tl .tl-milestone { cursor: grab; outline: none; }
+.tl .tl-milestone.is-overdue { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--color-red); }
+.tl .tl-milestone.is-dragging { z-index: 3; box-shadow: 0 0 0 2px var(--bg), var(--shadow-menu); }
+.tl .tl-outside-label { padding-left: 10px; }
+/* a label starting under the sticky table would show only its tail («…ам за праздничные дни»): hidden, the edge
+   chip of the row says where the bar is instead (gantt.js applyShifts sets data-under) */
+.tl .tl-outside-label[data-under] { visibility: hidden; }
+.tl .tl-outside-label.is-overdue { color: var(--color-red); }
+.tl .tl-outside-label.is-final { opacity: .6; }
+.tl-outside-meta { color: var(--text-faint); }
+/* the dotted deadline tick runs UNDER the bar (it no longer cuts through titles) and a little taller than it,
+   so it still shows above and below a bar that covers the deadline day */
+.tl .tl-deadline { top: 2px; bottom: 2px; z-index: 0; pointer-events: auto; }
+
+/* drag feedback: the old place as a dashed ghost + the dates above the moving bar */
+.tl-bar-ghost, .tl-plan-ghost {
+  position: absolute;
+  top: 6px;
+  height: 28px;
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+  pointer-events: none;
+}
+.tl-bar-ghost { background: var(--hover); opacity: .8; }
+.tl-milestone-ghost {
+  position: absolute;
+  top: calc(var(--tl-row) / 2 - 7px);
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  border-radius: 2px;
+  transform: rotate(45deg);
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+  pointer-events: none;
+}
+.tl-drag-label {
+  position: absolute;
+  top: -24px;
+  z-index: 4;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-text);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.tl-drag-label.is-below { top: 38px; }
+.tl-plan-ghost {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  background: var(--hover);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* tasks outside the range: a chip at the visible edge that jumps there */
+.tl-offscreen-wrap {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.tl-offscreen-wrap--after { justify-content: flex-end; }
+.tl-offscreen {
+  position: sticky;
+  left: calc(var(--tl-left-w) + 6px);
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  max-width: 320px;
+  height: 24px;
+  padding: 0 8px;
+  pointer-events: auto;
+  border-radius: 12px;
+  background: var(--hover);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (hover: hover) { .tl-offscreen:hover { background: var(--active); color: var(--text); } }
+/* the same chip for a bar that is merely scrolled out of view (data-off on the row, set while scrolling) */
+.tl-edge-wrap { display: none; width: 100%; height: 100%; align-items: center; pointer-events: none; }
+.tl-row[data-off] > .tl-edge-wrap { display: flex; }
+.tl-row[data-off="l"] .tl-edge--after, .tl-row[data-off="r"] .tl-edge--before { display: none; }
+.tl-edge--after { margin-left: auto; }
+.tl .tl-edge { gap: 4px; background: color-mix(in srgb, var(--text) 6%, var(--bg)); }   /* opaque: the today line / ticks pass under it */
+.tl-edge-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }   /* the arrow stays visible */
+@media (hover: hover) { .tl .tl-edge:hover { background: color-mix(in srgb, var(--text) 12%, var(--bg)); } }
+.tl-row.is-drag-row > .tl-edge-wrap { display: none; }
+
+/* nothing dated under these filters */
+.tl-empty {
+  position: absolute;
+  inset: var(--tl-head) 0 0 var(--tl-left-w);   /* over the grid, right of the sticky table */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  pointer-events: none;
+  z-index: 5;
+}
+.tl-empty-title { color: var(--text); font-weight: 500; }
+.tl-empty > * { max-width: 380px; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--bg); }   /* readable over the grid lines */
+.tl-empty .empty-action { pointer-events: auto; margin-top: 6px; }
+
+/* ── hover card (portal) ──────────────────────────────────────────────────── */
+.tl-card {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--z-tooltip);
+  width: 300px;
+  max-width: calc(100vw - 16px);
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--menu-bg);
+  color: var(--text);
+  box-shadow: var(--shadow-menu);
+  font-family: var(--font-default);
+  font-size: var(--fs-sm);
+  line-height: 20px;
+  pointer-events: none;
+  animation: kch-fade var(--dur-fast) ease;
+}
+.tl-card-title { display: flex; gap: 6px; margin-bottom: 6px; font-weight: 600; }
+.tl-card-title .nt-id { font-weight: 400; }
+.tl-card-name { min-width: 0; overflow-wrap: anywhere; }
+.tl-card-line { display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.tl-card-line .ui-icon { flex: none; }
+.tl-card-line.text--red { color: var(--color-red); }
+.tl-card-warn { color: var(--text); }
+.tl-card-warn .warn-mark { margin-right: 0; }
+.tl-card-props { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 2px; }
+.tl-card-hint { margin-top: 8px; color: var(--text-faint); font-size: var(--fs-xs); line-height: 16px; }
+
+/* ── embedded (a person page's linked view): as tall as its rows, up to a limit ── */
+.tl--embedded .tl-body { flex: none; height: auto; }
+.tl--embedded .tl-scroll { max-height: min(560px, 72vh); }
+
+/* ── widths: a narrower timeline keeps only «Задача» in the left table ───── */
+@container tl (max-width: 959px) {
+  .tl.has-table .tl-body { --tl-left-w: 300px; }
+  .tl .tl-lh--owner, .tl .tl-lh--status, .tl .tl-left-row > .tl-lc--owner, .tl .tl-left-row > .tl-lc--status { display: none; }
+}
+@container tl (max-width: 640px) {
+  .tl.has-table .tl-body { --tl-left-w: 168px; }
+}
+
+/* ── phones (< 900 px): the grid scrolls inside its own box, the table is optional ── */
+@container app (max-width: 899px) {
+  .tl-table-toggle { display: none; }      /* phones: «Показать таблицу» lives in the «···» view menu */
+  .tl .tl-left-table { display: block; }
+  .tl-body { flex: none; height: calc(100svh - 196px); min-height: 380px; }
+  .tl--embedded .tl-body { height: auto; }
+  .tl--embedded .tl-scroll { max-height: min(520px, 70svh); }
+  .tl-controls { row-gap: 0; }
+  .tl-today-btn, .tl-scale, .tl-undated-btn { min-height: 44px; }
+}
+
+/* no hover on touch screens: a tap opens the task (the card is portalled to <body>, outside the app container) */
+@media (hover: none) { .tl-card { display: none; } }

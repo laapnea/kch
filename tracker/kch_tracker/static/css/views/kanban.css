@@ -1,0 +1,259 @@
+/*
+ * views/kanban.css — «Задачи · Доска» (views/kanban.js) on top of the app.css BOARD primitives
+ * (.board .board-col .board-col-header .board-cards .board-card .board-drop .board-add).
+ * Tokens from css/themes.css ONLY (light, dark and every era scope).
+ *
+ *   .board.is-dragging          a card is being dragged (no scroll snapping; grabbing cursor on body.kb-dragging)
+ *   .board--lanes .board-grid   sub-groups (swimlanes): .board-head (sticky column headers) + .board-lane sections
+ *     .board-lane(.is-collapsed) > .board-lane-head (sticky left: toggle + chip/tag + count) + .board-lane-row
+ *     .board-head-col           a column header cell;   .board-cell  a lane × column drop cell (.board-col look)
+ *   .board-card extras          .board-card-text .board-card-menu («···») .board-card-presence .board-card-jira
+ *                               .is-flash (a teammate changed it) .is-pending (being created) .is-archived
+ *                               .is-lifting (touch long-press in progress) .is-drag-hidden (source over its own cell)
+ *   .kb-drag-layer > .kb-ghost  the rotated card following the pointer (appended to <body>, pointer-events: none)
+ *   .board-composer             inline «+ Новая» title card;   .board-more  «Показать все / ещё»
+ *   .board-hidden               «Скрытые группы» strip: .board-hidden-title, .board-hidden-row(.is-drop-target)
+ */
+
+/* ── the board inside a filling database block: it scrolls itself (sticky group headers) ─────────── */
+.db--fill > .board { flex: 1 1 auto; min-height: 240px; overflow: auto; overscroll-behavior-x: contain; }
+.board { position: relative; }
+.board.is-dragging { scroll-snap-type: none; }
+body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
+
+/* column header: sticky while the column scrolls, opaque version of the column tint */
+.board-col > .board-col-header {
+  position: sticky;
+  top: -12px;           /* the sticky rectangle excludes the board's 12 px top padding: stick at its very top */
+  z-index: 2;
+  margin: 0 -6px;
+  padding: 0 8px;
+  border-radius: 8px 8px 0 0;
+  background: color-mix(in srgb, var(--c-block) 55%, var(--bg));
+}
+.board-col-header .tag { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-col-header .board-col-actions .icon-btn { color: var(--text-muted); }
+.board-col:focus-within > .board-col-header .board-col-actions,
+.board-head-col:focus-within .board-col-actions { opacity: 1; }
+.board-col .board-cards { min-height: 8px; }
+.board-col.is-drop-target { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent-text) 35%, transparent); }
+
+/* ── cards ───────────────────────────────────────────────────────────────────────────────────────── */
+.board-card {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  outline: none;
+}
+.board-card:focus-visible { box-shadow: var(--shadow-card), 0 0 0 2px var(--focus); }
+.board-card-title { padding-right: 18px; }
+.board-card-text { white-space: pre-wrap; }
+.board-card.is-pending .board-card-text { color: var(--text-muted); }
+.board-card.is-archived .board-card-title, .board-card.is-archived .board-card-props { opacity: .6; }
+.board-card.is-drag-hidden { display: none; }
+.board-card.is-lifting { transform: scale(.985); box-shadow: var(--shadow-card-hover, var(--shadow-card)); transition: transform var(--dur) var(--ease, ease); }
+.board-card.is-flash { animation: kb-card-flash 2.5s ease-out; }
+@keyframes kb-card-flash {
+  0%, 30% { background-color: color-mix(in srgb, var(--accent-soft) 70%, var(--card-bg)); box-shadow: var(--shadow-card), 0 0 0 2px var(--accent-soft); }
+  100% { background-color: var(--card-bg); box-shadow: var(--shadow-card); }
+}
+
+.board-card-props:empty { display: none; }
+.board-card-props .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-card-props .when { white-space: nowrap; }
+.board-card-jira {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  color: var(--text-muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.board-card-jira .ui-icon { flex: none; }
+.board-card-jira-key { overflow: hidden; text-overflow: ellipsis; }
+@media (hover: hover) { a.board-card-jira:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; } }
+
+.board-card-presence {
+  position: absolute;
+  top: 14px;
+  right: 10px;
+  display: inline-flex;
+  line-height: 0;
+}
+.board-card-presence .presence-dot { box-shadow: 0 0 0 2px var(--card-bg); }
+
+.board-card-menu {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  opacity: 0;
+  background: var(--card-bg);
+  color: var(--text-muted);
+  box-shadow: var(--shadow-card);
+  transition: opacity var(--dur-fast) ease;
+}
+@media (hover: hover) {
+  .board-card:hover .board-card-menu { opacity: 1; }
+  .board-card-menu:hover { background: color-mix(in srgb, var(--hover) 100%, var(--card-bg)); color: var(--text); }
+}
+.board-card:focus-visible .board-card-menu, .board-card-menu.is-open, .board-card-menu[aria-expanded="true"] { opacity: 1; }
+
+/* ── ghost & placeholder ─────────────────────────────────────────────────────────────────────────── */
+/* zero-size, transparent host: it only carries the scope (data-theme / data-era) — a re-themed subtree would
+   otherwise paint its page background over the whole screen (themes.css) */
+.kb-drag-layer { position: fixed; left: 0; top: 0; width: 0; height: 0; overflow: visible; z-index: var(--z-overlay);
+  pointer-events: none; background: transparent; }
+.kb-drag-layer .kb-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  margin: 0;
+  pointer-events: none;
+  will-change: transform;
+  font-family: var(--font-default);
+}
+.kb-ghost .board-card-menu, .board.is-dragging .board-card-menu { display: none; }
+.board-drop { flex: none; animation: kch-fade var(--dur-fast) ease; }
+
+/* ── «+ Новая» composer, «Показать все» ──────────────────────────────────────────────────────────── */
+.board-composer { cursor: text; gap: 2px; padding: 6px 8px 6px; user-select: text; -webkit-user-select: text; }
+.board-composer:focus-within { box-shadow: var(--shadow-card), 0 0 0 2px var(--focus); }
+.board-composer-input {
+  display: block;
+  width: 100%;
+  min-height: 42px;
+  padding: 2px;
+  border: 0;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  line-height: 1.45;
+  outline: none;
+}
+.board-composer-input::placeholder { color: var(--text-faint); font-weight: 400; }
+.board-composer-hint { padding: 0 2px; font-size: var(--fs-xs); color: var(--text-faint); }
+
+.board-more {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  text-align: left;
+}
+@media (hover: hover) { .board-more:hover { background: var(--hover); color: var(--text); } }
+.board-add:focus-visible, .board-more:focus-visible, .board-hidden-row:focus-visible, .board-lane-toggle:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+
+/* ── «Скрытые группы» ────────────────────────────────────────────────────────────────────────────── */
+.board-hidden { flex: none; width: 220px; padding: 0 2px; }
+.board-hidden-title {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 6px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+.board-hidden-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  text-align: left;
+  transition: background var(--dur-fast) ease;
+}
+.board-hidden-eye { margin-left: auto; display: inline-flex; color: var(--text-faint); opacity: 0; transition: opacity var(--dur-fast) ease; }
+@media (hover: hover) {
+  .board-hidden-row:hover { background: var(--hover); }
+  .board-hidden-row:hover .board-hidden-eye { opacity: 1; }
+}
+@media (hover: none) { .board-hidden-eye { opacity: 1; } }
+.board-hidden-row:focus-visible .board-hidden-eye { opacity: 1; }
+.board-hidden-row.is-drop-target { background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-text) 35%, transparent); }
+
+/* ── sub-groups (swimlanes) ──────────────────────────────────────────────────────────────────────── */
+.board--lanes { align-items: flex-start; }
+.board-grid { flex: none; display: flex; flex-direction: column; gap: 4px; }
+.board-head {
+  position: sticky;
+  top: -12px;
+  z-index: 3;
+  display: flex;
+  gap: 12px;
+  background: var(--bg);
+  box-shadow: 0 1px 0 var(--divider);
+}
+.board-head-col {
+  flex: none;
+  width: 260px;
+  padding: 0 6px;
+  border-radius: 8px 8px 0 0;
+  background: color-mix(in srgb, var(--c-block, transparent) 55%, var(--bg));
+}
+@media (hover: hover) { .board-head-col:hover .board-col-actions { opacity: 1; } }
+.board-lane { padding-top: 6px; }
+.board-lane + .board-lane { box-shadow: inset 0 1px 0 var(--divider); }
+.board-lane-head {
+  position: sticky;
+  left: 0;              /* the sticky rectangle is the board's content box: the page text edge */
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 6px 0 2px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+.board-lane-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+}
+@media (hover: hover) { .board-lane-toggle:hover { background: var(--hover); color: var(--text); } }
+.board-lane-row { display: flex; align-items: stretch; gap: 12px; padding-bottom: 10px; }
+.board-cell { padding-top: 6px; border-radius: 8px; min-height: 64px; }
+.board-lane.is-collapsed { padding-bottom: 2px; }
+
+/* ── phones ──────────────────────────────────────────────────────────────────────────────────────── */
+@container app (max-width: 899px) {
+  .board--lanes .board-col, .board-head-col { width: min(280px, 78cqi); max-width: none; }
+  .board-card-title { padding-right: 30px; }
+  .board-card-menu { top: 0; right: 0; min-width: 40px; min-height: 40px; box-shadow: none; background: transparent; }
+  .board-card-presence { top: 14px; right: 34px; }
+  .board-add, .board-more, .board-hidden-row { min-height: 44px; }
+  .board-lane-toggle { width: 44px; height: 44px; }
+}
+@media (hover: none) {
+  .board-card-menu { opacity: 1; box-shadow: none; background: transparent; color: var(--text-faint); }
+}
+
+/* priority on cards: flag + label without the sheet's «1 - » prefix (the top priority's flag is red) */
+.board-card-prio { display: inline-flex; align-items: center; gap: 3px; color: var(--text-muted); white-space: nowrap; }
+.board-card-prio .ui-icon { flex: none; }
+.board-card-prio.is-top .ui-icon { color: var(--color-red); }
+
+/* «Без статуса»: plain muted label (Notion «No status» group), not a colored option */
+.board-none-label { display: inline-flex; align-items: center; height: 20px; padding: 0 2px; color: var(--text-muted); font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; }
+
+/* layout containment: moving the drop placeholder / a card relayouts its own column, not the whole board */
+.board > .board-col, .board-cell { contain: layout style; }   /* (not the cards: a presence tooltip may overflow one) */

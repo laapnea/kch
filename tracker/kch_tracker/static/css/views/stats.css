@@ -1,0 +1,343 @@
+/*
+ * views/stats.css — «Статистика» (js/views/stats.js + js/views/charts.js). Loaded with ensureCss().
+ * Layout, cards and tables use themes.css tokens only. The ONE exception is the chart palette below: validated mark
+ * colors do not exist among the Notion tokens (tag colors are pastel backgrounds, text colors fail the chart gates),
+ * so they are declared here as --viz-* tokens with the SAME scoping pattern as themes.css (light on :root /
+ * [data-theme="light"], dark on [data-theme="dark"] + dark eras + OS-dark) — every subtree gets the right set by
+ * inheritance, incl. a dark ThemeScope inside a light app.
+ *
+ * ── Chart palette (dataviz method; `node validate_palette.js … --mode light|dark`) ─────────────────────────────
+ * Categorical, slot order = status dictionary order (Backlog, In Progress, Blocked, Review, Done, Cancelled, 7, 8):
+ *   light (surface #FFFFFF) #865EB1 #3496DE #BC4A41 #B3880F #029E72 #9C5A30 #DA709D #AD5D1D
+ *         band PASS · chroma PASS · adjacent CVD ΔE 8.7 PASS (target 8) · normal-vision ΔE 16.3 PASS (floor 15) · contrast ≥ 3:1 PASS
+ *   dark  (surface #191919) #8559B2 #3B93D5 #B54B43 #B08505 #2EA37A #A45C31 #D36A96 #B75F0B
+ *         band PASS · chroma PASS · adjacent CVD ΔE 8.7 PASS · normal-vision ΔE 16.0 PASS · contrast ≥ 3:1 PASS
+ *   The order was picked among passing orders so the default statuses keep their Notion tag hue family where a mark
+ *   can have one (In Progress blue, Blocked red, Review yellow, Done green); gray tags (Backlog, Cancelled) cannot be a
+ *   categorical mark (chroma floor) and take purple / brown. A 9th status and «Без статуса» fold into --viz-other.
+ *   Flow chart: Создано = slot 1, Закрыто = slot 5 (validated as a pair, all-pairs: CVD 14.6 / 16.7, normal 25.2 / 26.0).
+ * De-emphasis «Other»: light #8E8D88 (3.3:1) · dark #71706B (3.5:1).
+ * Single-series marks (status bars, load meter): --viz-accent = slot 2 blue; meter track = a lighter step of the same hue.
+ * Sequential (heat table), one hue (OKLCH h≈245) light→dark; flips its anchor in dark (low = near the surface):
+ *   light #E3F0FD #C0DDF7 #9CCAF1 #78B6EB (text #37352F ≥ 5.6:1) · dark #172836 #1C3951 #204B6D #225E8B (text ≥ 5.1:1)
+ *   --ordinal: monotone L PASS · adjacent ΔL ≥ 0.06 PASS · single hue PASS · light-end contrast «FAIL» by design (a
+ *   sequential near-zero step recedes toward the surface; every cell also prints its number).
+ *
+ * Classes: .stats .stats-filters .stats-count .stats-reset .stats-kpis .stat-card--hero .stats-section .stats-head
+ *   .stats-h .stats-note .stats-none .stats-quality .stats-qlist .stats-qrow(.is-clean) .stats-workload
+ *   charts.js: .viz .viz-tip(-title/-row/-val/-label) .viz-legend(-item) .viz-key(--rect|--line) .viz-toggle
+ *   .viz-hbars .viz-hbar-row(.is-zero) .viz-hbar-label .viz-hbar-track .viz-hbar-bar .viz-hbar-val
+ *   .viz-stack .viz-stack-row(.is-hot) .viz-stack-label .viz-stack-track .viz-stack-bar .viz-seg(.is-dim) .viz-stack-total
+ *   .viz-line .viz-line-frame .viz-line-svg .viz-gridline .viz-baseline .viz-tick .viz-path .viz-dot .viz-cross .viz-endlabel .viz-hit
+ *   .viz-table(-scroll) .viz-th-first .viz-th-num .viz-row-head .viz-cell-link .viz-total .viz-foot .viz-heat .viz-heat-0..4
+ *   .viz-sort .viz-load .viz-meter .viz-meter-fill .viz-link-row .viz-colhead .viz-colhead-dot
+ */
+
+/* ── chart tokens: light ─────────────────────────────────────────────────────────────────────────────────── */
+:root,
+[data-theme="light"] {
+  --viz-1: #865EB1;
+  --viz-2: #3496DE;
+  --viz-3: #BC4A41;
+  --viz-4: #B3880F;
+  --viz-5: #029E72;
+  --viz-6: #9C5A30;
+  --viz-7: #DA709D;
+  --viz-8: #AD5D1D;
+  --viz-other: #8E8D88;
+  --viz-accent: #3496DE;
+  --viz-accent-track: #D8EBFB;
+  --viz-seq-1: #E3F0FD; --viz-seq-2: #C0DDF7; --viz-seq-3: #9CCAF1; --viz-seq-4: #78B6EB;
+  --viz-created: var(--viz-1);
+  --viz-closed: var(--viz-5);
+}
+
+/* ── chart tokens: dark (explicit, subtree, dark eras) — keep in sync with the OS-dark block below ──────── */
+:root[data-theme="dark"],
+[data-theme="dark"],
+[data-era="reputation"]:not([data-theme="light"]),
+[data-era="midnights"]:not([data-theme="light"]) {
+  --viz-1: #8559B2;
+  --viz-2: #3B93D5;
+  --viz-3: #B54B43;
+  --viz-4: #B08505;
+  --viz-5: #2EA37A;
+  --viz-6: #A45C31;
+  --viz-7: #D36A96;
+  --viz-8: #B75F0B;
+  --viz-other: #71706B;
+  --viz-accent: #3B93D5;
+  --viz-accent-track: #1C3041;
+  --viz-seq-1: #172836; --viz-seq-2: #1C3951; --viz-seq-3: #204B6D; --viz-seq-4: #225E8B;
+  --viz-created: var(--viz-1);
+  --viz-closed: var(--viz-5);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    --viz-1: #8559B2;
+    --viz-2: #3B93D5;
+    --viz-3: #B54B43;
+    --viz-4: #B08505;
+    --viz-5: #2EA37A;
+    --viz-6: #A45C31;
+    --viz-7: #D36A96;
+    --viz-8: #B75F0B;
+    --viz-other: #71706B;
+    --viz-accent: #3B93D5;
+    --viz-accent-track: #1C3041;
+    --viz-seq-1: #172836; --viz-seq-2: #1C3951; --viz-seq-3: #204B6D; --viz-seq-4: #225E8B;
+    --viz-created: var(--viz-1);
+    --viz-closed: var(--viz-5);
+  }
+}
+
+/* ── page ────────────────────────────────────────────────────────────────────────────────────────────────── */
+.stats { font-family: var(--font-default); font-size: var(--fs-sm); line-height: 1.45; }
+.stats-h, .stats-note { font-family: var(--page-font); }
+
+.stats-filters { padding-top: 4px; }
+.stats-filters .stats-reset { margin-left: 0; }
+.stats-count { margin-left: auto; color: var(--text-muted); font-size: var(--fs-xs); white-space: nowrap; }
+
+/* KPI cards: the hero («Всего активных») spans two columns — 4 columns = hero + 2 / 4 */
+.stats .stats-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 6px 0 4px; }
+.stats .stat-card { color: var(--text); text-decoration: none; min-height: 96px; }
+.stats .stat-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.stats .stat-value { font-variant-numeric: normal; } /* standalone numbers: proportional figures */
+.stats .stat-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stat-card--hero { grid-column: span 2; }
+.stat-card--hero .stat-value { font-size: 48px; line-height: 1.1; letter-spacing: -.02em; margin: 2px 0 2px; }
+.stat-card.is-bumped .stat-value { animation: stats-bump 1.4s var(--ease); }
+@keyframes stats-bump {
+  0% { color: var(--accent-text); transform: translateY(-3px); }
+  100% { color: var(--text); transform: none; }
+}
+
+.stats-section { margin-top: 30px; min-width: 0; }
+.stats-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
+.stats-h { margin: 0; }
+.stats-note { margin: 2px 0 12px; color: var(--text-muted); font-size: var(--fs-sm); line-height: 1.45; }
+.stats-none { color: var(--text-muted); }
+
+/* ── charts: shared ──────────────────────────────────────────────────────────────────────────────────────── */
+.viz { position: relative; min-width: 0; }
+.viz-toggle { flex: none; }
+.viz-toggle .segmented-item { height: 24px; padding: 0 8px; font-size: var(--fs-xs); }
+.viz-toggle .ui-icon { width: 14px; height: 14px; }
+
+.viz-legend { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--text-muted); font-size: var(--fs-xs); }
+.viz-legend-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.viz-legend-val { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.viz-legend-name { color: var(--text); font-size: 13px; }   /* status names beside their chart colour (no second, tag colour) */
+.viz-legend-name.stats-none { color: var(--text-muted); }
+.viz-key { flex: none; display: inline-block; background: var(--k); }
+.viz-key--rect { width: 10px; height: 10px; border-radius: 2px; }
+.viz-key--line { width: 14px; height: 2px; border-radius: 1px; }
+
+.viz-tip {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  top: 0;
+  min-width: 128px;
+  max-width: 280px;
+  padding: 7px 9px 8px;
+  border-radius: var(--radius);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-text);
+  box-shadow: var(--shadow-menu);
+  font-family: var(--font-default);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  pointer-events: none;
+  animation: kch-fade var(--dur-fast) ease;
+}
+.viz-tip-title { margin-bottom: 3px; color: color-mix(in srgb, var(--tooltip-text) 72%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viz-tip-row { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.viz-tip-row .viz-key--line { width: 12px; }
+.viz-tip-val { min-width: 1.6em; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--tooltip-text); }
+.viz-tip-label { color: color-mix(in srgb, var(--tooltip-text) 72%, transparent); overflow: hidden; text-overflow: ellipsis; }
+.viz-tip-row.is-strong .viz-tip-label { color: var(--tooltip-text); }
+
+/* ── horizontal bars (one series, one hue) ───────────────────────────────────────────────────────────────── */
+.viz-hbar-list, .viz-stack-list { list-style: none; margin: 0; padding: 0; }
+.viz-hbar-row, .viz-stack-row {
+  display: grid;
+  grid-template-columns: minmax(92px, 168px) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+  margin: 0 -6px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease;
+}
+@media (hover: hover) { .viz-hbar-row:hover, .viz-stack-row:hover { background: var(--row-hover); } }
+.viz-hbar-row:focus-visible, .viz-stack-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.viz-hbar-label, .viz-stack-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: flex; }
+.viz-hbar-label .tag, .viz-stack-label .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.viz-hbar-track, .viz-stack-track { display: flex; align-items: center; gap: 6px; min-width: 0; height: 26px; }
+.viz-hbar-bar {
+  flex: none;
+  width: calc((100% - 44px) * var(--f, 0));
+  height: 14px;
+  border-radius: 0 4px 4px 0; /* rounded data-end, square at the baseline */
+  background: var(--viz-accent);
+  transition: width var(--dur) var(--ease), filter var(--dur-fast) ease;
+}
+.viz-hbar-row.is-zero .viz-hbar-bar { display: none; }
+.viz-hbar-val, .viz-stack-total { flex: none; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text); }
+.viz-hbar-row.is-zero .viz-hbar-val { color: var(--text-muted); }
+@media (hover: hover) { .viz-hbar-row:hover .viz-hbar-bar { filter: brightness(1.1) saturate(1.05); } }
+
+/* ── stacked bars ────────────────────────────────────────────────────────────────────────────────────────── */
+.viz-stack-bar {
+  flex: none;
+  display: flex;
+  gap: 2px; /* surface gap between segments — never a stroke */
+  width: calc((100% - 40px) * var(--f, 0));
+  height: 16px;
+  transition: width var(--dur) var(--ease);
+}
+.viz-seg {
+  flex: 1 1 0;
+  min-width: 2px;
+  background: var(--k);
+  transition: opacity var(--dur-fast) ease;
+}
+.viz-seg:last-child { border-radius: 0 4px 4px 0; }
+.viz-seg.is-dim { opacity: .42; }
+.viz-stack-row.is-hot { background: var(--row-hover); }
+
+/* ── line chart ──────────────────────────────────────────────────────────────────────────────────────────── */
+.viz-line-frame { position: relative; width: 100%; }
+.viz-line-svg { display: block; overflow: visible; font-family: var(--font-default); border-radius: var(--radius-sm); }
+.viz-line-svg:focus { outline: none; }
+.viz-line-svg:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.viz-gridline { stroke: var(--divider); stroke-width: 1; shape-rendering: crispEdges; }
+.viz-baseline { stroke: var(--border); stroke-width: 1; shape-rendering: crispEdges; }
+.viz-tick { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.viz-tick--x.is-hot { fill: var(--text); font-weight: 600; }
+.viz-path { fill: none; stroke: var(--k); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.viz-dot { fill: var(--k); stroke: var(--bg); stroke-width: 2; }
+.viz-cross { stroke: var(--border-strong); stroke-width: 1; shape-rendering: crispEdges; }
+.viz-endlabel { font-size: 12px; fill: var(--text); font-variant-numeric: tabular-nums; }
+.viz-endlabel-val { font-weight: 600; }
+.viz-endlabel-name { fill: var(--text-muted); }
+.viz-hit { fill: transparent; cursor: crosshair; }
+
+/* ── tables (Notion table look from app.css .nt-*) ───────────────────────────────────────────────────────── */
+.viz-table-scroll { margin-top: 2px; }
+.stats .viz-table { width: 100%; min-width: 420px; }
+.stats .stats-workload { min-width: 660px; }
+.viz-table .nt-th {
+  height: auto;
+  min-height: var(--row-h);
+  padding: 7px 8px;
+  line-height: 16px;
+  white-space: normal;
+  vertical-align: bottom;
+  cursor: default;
+}
+.viz-table .nt-th .tag { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.viz-th-first { width: 30%; }
+/* heat table: content-sized columns (whole words only), the stream tags give way first */
+.stats .viz-heat { table-layout: auto; min-width: 560px; }
+.viz-heat .nt-th, .viz-heat .nt-cell { width: auto; padding-inline: 6px; }
+.viz-heat .viz-th-first { width: 100%; padding-left: 8px; }
+.viz-heat .viz-row-head { padding-left: 8px; max-width: 0; }
+.viz-heat .viz-row-head .tag { max-width: 100%; }
+.viz-heat .viz-th-num { font-size: var(--fs-xs); }
+.viz-colhead { white-space: normal; overflow-wrap: normal; word-break: normal; }
+.viz-colhead-dot { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--c-text); vertical-align: 1px; }
+.viz-th-num { text-align: right; }
+.viz-table .nt-cell { vertical-align: middle; }
+.viz-row-head { font-weight: 400; text-align: left; }
+.viz-cell-link { color: inherit; text-decoration: none; }
+.viz-row-head .viz-cell-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; }
+@media (hover: hover) { .nt-cell--num .viz-cell-link:hover { text-decoration: underline; text-decoration-color: var(--border-strong); } }
+.viz-cell-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 2px; }
+.viz-total { font-weight: 600; }
+.viz-foot > .nt-cell { border-bottom: 0; }
+.viz-heat .viz-heat-1 { background-color: var(--viz-seq-1); }
+.viz-heat .viz-heat-2 { background-color: var(--viz-seq-2); }
+.viz-heat .viz-heat-3 { background-color: var(--viz-seq-3); }
+.viz-heat .viz-heat-4 { background-color: var(--viz-seq-4); }
+
+.viz-sort {
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 2px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: right;
+  cursor: pointer;
+}
+.viz-sort:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+.viz-sort-dir { color: var(--accent-text); }
+.viz-link-row { cursor: pointer; }
+.viz-load { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.viz-meter {
+  flex: 1 1 auto;
+  max-width: 96px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--viz-accent-track);
+  overflow: hidden;
+}
+.viz-meter-fill { display: block; height: 100%; border-radius: 0 3px 3px 0; background: var(--viz-accent); }
+.viz-load > span:last-child { flex: none; min-width: 2ch; text-align: right; }
+.stats-workload .person-chip { gap: 8px; }
+
+/* ── data quality callout ────────────────────────────────────────────────────────────────────────────────── */
+.stats-quality { padding: 8px 12px 8px 10px; }
+.stats-quality .callout-icon { margin-top: 6px; }
+.stats-qlist { list-style: none; margin: 0; padding: 0; }
+.stats-qrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin: 0 -6px;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-family: var(--font-default);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+}
+@media (hover: hover) { .stats-qrow:hover { background: var(--hover); } }
+.stats-qrow:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.stats-qmark { flex: none; display: inline-flex; color: var(--warning); }
+.stats-qrow[data-quality="archived"] .stats-qmark { color: var(--text-muted); }
+.stats-qrow.is-clean .stats-qmark { color: var(--success); }
+.stats-qlabel { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stats-qhint { color: var(--text-muted); }
+.stats-qval { flex: none; min-width: 2ch; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stats-qrow.is-clean .stats-qval { color: var(--text-muted); font-weight: 400; }
+.stats-qgo { flex: none; color: var(--text-faint); }
+
+/* ── narrow pages / phones ───────────────────────────────────────────────────────────────────────────────── */
+@container main (max-width: 700px) {
+  .stats .stats-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .stats .stat-card { min-height: 0; padding: 10px 12px; }
+  .stat-card--hero .stat-value { font-size: 40px; }
+  .stats-qhint { display: none; }
+}
+@container app (max-width: 899px) {
+  .viz-hbar-row, .viz-stack-row { grid-template-columns: minmax(80px, 116px) minmax(0, 1fr); gap: 8px; min-height: 44px; }
+  .stats-qrow { min-height: 44px; }
+  .stats-workload .nt-cell { height: 44px; }
+  .viz-sort { min-height: 32px; }
+  .stats-section { margin-top: 26px; }
+  .stats-head .stats-h { font-size: var(--fs-h3); }
+}

@@ -1,0 +1,237 @@
+/*
+ * views/settings.css — «Настройки» (views/settings.js): Notion Settings (left mini-nav + one section on desktop,
+ * a nav strip + stacked sections on phones), the era cover gallery with a live page preview, the Notion
+ * select-options editor for dictionaries, the import dry-run report, «О приложении».
+ * Tokens from themes.css only (light, dark, era scopes).
+ */
+
+.settings { font-size: var(--fs-sm); color: var(--text); }
+.settings-nav { position: relative; }
+.settings-nav .sidebar-row { text-decoration: none; }
+.settings-nav .sidebar-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.settings-content { padding-top: 40px; }
+.settings-section-title { font-size: var(--fs-md); font-weight: 500; line-height: 1.4; }
+.settings-section-desc { margin: -4px 0 12px; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.5; max-width: 60ch; }
+.settings-subtitle { margin: 28px 0 10px; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.setting-row { padding: 12px 0; }
+.setting-row + .setting-row { box-shadow: none; }
+.setting-desc b { font-weight: 600; color: var(--text); }
+.setting-control { flex-wrap: wrap; justify-content: flex-end; }
+.settings code, .about-code, .profile-login {
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-family: var(--font-code, var(--font-mono));
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.settings-notice { margin: 8px 0; align-items: flex-start; }
+.settings-notice > .ui-icon { flex: none; margin-top: 2px; color: var(--c-text, var(--danger)); }
+.settings-notice-text { flex: 1 1 auto; min-width: 0; line-height: 1.45; padding: 2px 0; }
+.settings-notice .btn { margin-left: 0; }
+
+/* ── Мой профиль ─────────────────────────────────────────────────────────────── */
+.profile-card { display: flex; align-items: center; gap: 16px; padding: 8px 0 12px; }
+.profile-text { min-width: 0; }
+.profile-name { font-size: var(--fs-lg); font-weight: 600; line-height: 1.3; }
+.profile-meta { margin-top: 2px; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.5; }
+.profile-meta .link { color: var(--text-muted); }
+
+.era-picker-inline { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 20px; align-items: start; padding: 4px 0 8px; }
+.era-preview {
+  position: sticky;
+  top: 12px;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow-card);
+  font-family: var(--page-font);
+  transition: background var(--dur) ease, color var(--dur) ease;
+}
+.era-preview-cover { height: 72px; background: var(--cover); transition: background var(--dur) ease; }
+.era-preview-body { position: relative; padding: 0 14px 14px; }
+.era-preview-icon { margin-top: -22px; font-size: 40px; line-height: 1; }
+.era-preview-title { margin-top: 6px; font-size: 22px; font-weight: 700; line-height: 1.2; }
+.era-preview-meta { margin-top: 6px; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.45; font-family: var(--font-default); }
+.era-preview-sample { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.era-preview-lines { flex: 1 1 auto; display: flex; flex-direction: column; gap: 6px; }
+.era-preview-lines span { display: block; height: 6px; border-radius: 3px; background: var(--divider); }
+.era-preview-lines span:last-child { width: 60%; }
+
+.era-gallery.cover-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 10px; }
+.era-gallery .cover-option { padding: 2px; border-radius: var(--radius); }
+.era-gallery .cover-option:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.era-gallery .cover-thumb { height: 56px; }
+.era-gallery .cover-option.is-selected .cover-thumb { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-btn); }
+.logout-row { margin-top: 12px; box-shadow: inset 0 1px 0 var(--divider); }
+
+/* ── Оформление ──────────────────────────────────────────────────────────────── */
+.settings-fonts.font-picker { padding: 0; gap: 6px; }
+.settings-fonts .font-option { flex: none; width: 104px; padding: 8px 4px 6px; border-radius: var(--radius); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-muted); }
+.settings-fonts .font-option.is-active { box-shadow: inset 0 0 0 2px var(--accent-btn); color: var(--accent-text); background: var(--accent-soft); }
+.settings-fonts .font-option:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.settings-fonts .font-option-label { font-size: var(--fs-xs); }
+
+/* ── Свойства и справочники ─────────────────────────────────────────────────── */
+.dict-tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; margin: 0 0 4px; box-shadow: inset 0 -1px 0 var(--divider); }
+.dict-tabs::-webkit-scrollbar { display: none; }
+.dict-tabs .view-tab { flex: none; }
+.dict-panel { padding-top: 6px; }
+.dict-hint { margin: 6px 0 10px; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.5; }
+.dict-readonly { margin: 8px 0 12px; font-size: var(--fs-sm); }
+
+.option-list { position: relative; margin: 0 -6px; }
+.option-list--empty { padding: 12px 6px; }
+.option-row { position: relative; min-height: 34px; padding: 1px 4px 1px 2px; gap: 6px; background: var(--bg); }
+.option-row.is-open { background: var(--hover); }
+.option-row.is-dragging {
+  z-index: 2;
+  background: var(--card-bg);
+  box-shadow: var(--shadow-menu);
+  cursor: grabbing;
+  transition: none;
+}
+.option-list.is-dragging .option-row:not(.is-dragging) { transition: none; }
+.option-list.is-dragging, .option-list.is-dragging * { cursor: grabbing; user-select: none; }
+.option-row:focus-within .option-handle, .option-row.is-dragging .option-handle { opacity: 1; }
+button.option-handle { touch-action: none; border-radius: var(--radius-sm); }
+@media (hover: hover) { button.option-handle:hover { background: var(--active); color: var(--text-muted); } }
+button.option-handle:focus-visible { opacity: 1; outline: 2px solid var(--focus); outline-offset: -1px; }
+.option-row:not(.is-editable) { padding-left: 8px; }
+.option-name {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 60%;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+button.option-name { cursor: text; }
+button.option-name:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+.option-name .tag { max-width: 100%; }
+.option-person { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; }
+.option-person-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.option-person .emoji { font-size: 14px; }
+.option-login { color: var(--text-faint); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
+.option-inline { display: inline-flex; flex-direction: column; gap: 2px; min-width: 0; flex: 0 1 280px; padding: 2px 0; }
+.option-inline-input { min-height: 26px; padding: 2px 8px; }
+.option-meta { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.option-badge { padding: 0 6px; border-radius: 10px; background: var(--hover); color: var(--text-muted); font-size: 11px; line-height: 18px; }
+.option-count[data-count="0"] { color: var(--text-faint); }
+.option-swatch-btn { flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-sm); }
+@media (hover: hover) { .option-swatch-btn:hover { background: var(--active); } }
+.option-swatch-btn:focus-visible, .option-more:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.option-more { color: var(--text-muted); }
+.option-drop {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent-btn);
+  pointer-events: none;
+  z-index: 3;
+}
+.option-add { margin-top: 6px; }
+.option-add-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.option-add-row .input { flex: 1 1 220px; width: auto; min-height: 30px; }
+.option-add-err { flex-basis: 100%; }
+
+.option-editor { width: 264px; max-height: min(560px, 80vh); overflow-y: auto; padding: 6px 0; font-family: var(--font-default); font-size: var(--fs-sm); }
+.option-editor-head { padding: 4px 10px 8px; }
+.option-editor-name { min-height: 30px; padding: 3px 8px; }
+.option-editor-head .field-hint { margin-top: 4px; }
+.option-editor-fields { display: flex; flex-direction: column; gap: 10px; padding: 2px 10px 10px; }
+.option-editor-fields .field + .field { margin-top: 0; }
+.option-editor-toggles { display: flex; flex-direction: column; gap: 2px; padding: 4px 12px; }
+.option-editor-toggles .switch { min-height: 30px; justify-content: space-between; flex-direction: row-reverse; gap: 10px; }
+.option-editor-toggles .switch > span:last-child { flex: 1 1 auto; }
+.option-editor .menu-item[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.option-editor .menu-section, .option-color-menu .menu-section { padding-top: 6px; }
+.option-colors { display: flex; flex-direction: column; }
+.option-colors .swatch { width: 18px; height: 18px; }
+.option-color-menu { min-width: 200px; }
+
+/* ── Данные ──────────────────────────────────────────────────────────────────── */
+.import-status { margin: 8px 0; }
+.import-status > .ui-icon { flex: none; }
+.import-preview { margin-top: 6px; }
+.import-callout { margin: 8px 0 14px; font-size: var(--fs-sm); }
+.settings-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.settings-table th, .settings-table td { padding: 6px 8px; box-shadow: inset 0 -1px 0 var(--divider); text-align: left; vertical-align: top; line-height: 1.45; }
+.settings-table th { width: 42%; font-weight: 400; color: var(--text-muted); }
+.settings-table td { overflow-wrap: anywhere; }
+.import-block { margin-top: 20px; }
+.import-h { display: flex; align-items: baseline; gap: 6px; margin: 0 0 8px; font-size: var(--fs-sm); font-weight: 600; }
+.import-note { margin: 0 0 10px; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.5; }
+.import-ok { display: flex; align-items: center; gap: 6px; margin: 0; }
+.import-ok .ui-icon { color: var(--success); }
+.import-warning-list { margin: 0 0 6px; padding-left: 20px; list-style: disc; color: var(--text); font-size: var(--fs-sm); line-height: 1.5; }
+.import-warning-list li + li { margin-top: 4px; }
+.import-warning-list li::marker { color: var(--warning); }
+.drift-scroll { max-height: 420px; border-radius: var(--radius); box-shadow: inset 0 0 0 1px var(--divider); }
+.drift-table { width: 100%; min-width: 600px; table-layout: fixed; }
+.drift-table .nt-cell { white-space: normal; overflow-wrap: anywhere; vertical-align: top; line-height: 1.45; padding-top: 6px; padding-bottom: 6px; }
+.drift-note { color: var(--text-muted); font-size: var(--fs-xs); }
+.drift-more { margin-top: 6px; }
+.import-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.import-done .btn { margin-left: auto; }
+.import-lock { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); }
+.import-confirm p { margin: 0 0 10px; line-height: 1.5; }
+.import-confirm p:last-child { margin-bottom: 0; }
+
+/* ── О приложении ────────────────────────────────────────────────────────────── */
+.about-head { display: flex; align-items: center; gap: 14px; padding: 4px 0 12px; }
+.about-logo { font-size: 36px; line-height: 1; }
+.about-name { font-size: var(--fs-md); font-weight: 600; }
+.about-version { color: var(--text-muted); font-weight: 400; }
+.about-props { font-family: var(--font-default); }
+.about-props .prop-value { flex-wrap: wrap; gap: 6px; line-height: 1.5; cursor: default; }
+@media (hover: hover) { .about-props .prop-value:hover { background: transparent; } }
+.install-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.install-card { padding: 12px 14px; border-radius: var(--radius); background: var(--callout-bg); }
+.install-title { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.install-steps { margin: 8px 0 0; padding-left: 20px; list-style: decimal; line-height: 1.55; color: var(--text); }
+.install-icon { display: inline-block; padding: 0 4px; border-radius: var(--radius-sm); background: var(--hover); font-size: 12px; }
+.install-note { margin: 12px 0 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.7; }
+.settings .banner { margin: 8px 0; }
+
+/* ── phones / narrow frames ─────────────────────────────────────────────────── */
+@container app (max-width: 899px) {
+  .settings-nav {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky, 5);
+    background: var(--bg);
+    scrollbar-width: none;
+  }
+  .settings-nav::-webkit-scrollbar { display: none; }
+  .settings-nav .sidebar-row { height: 36px; }
+  .settings-content { padding: 20px 16px 96px; max-width: none; }
+  .settings-section + .settings-section { margin-top: 40px; }
+  .setting-row--stack .setting-control { flex-basis: 100%; justify-content: flex-start; }
+  .setting-row--stack .segmented { max-width: 100%; overflow-x: auto; }
+  .era-picker-inline { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .era-preview { position: relative; top: 0; }
+  .era-gallery.cover-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .option-row { min-height: 44px; }
+  button.option-handle { width: 28px; height: 40px; }
+  .option-swatch-btn, .option-more { width: 36px; height: 36px; }
+  .option-name { max-width: 50%; }
+  .option-login { display: none; }
+  .install-grid { grid-template-columns: minmax(0, 1fr); }
+  .about-props .prop-label { width: 144px; }
+  .settings-table th { width: 48%; }
+}
+@container app (max-width: 480px) {
+  .option-meta .option-badge { display: none; }
+  .settings-fonts .font-option { width: auto; flex: 1 1 0; }
+  .settings-fonts.font-picker { width: 100%; }
+}
+@media (max-width: 899px) {
+  .option-editor { width: auto; max-height: 80vh; }
+  .option-editor-toggles .switch { min-height: 44px; }
+}

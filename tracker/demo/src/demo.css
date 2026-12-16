@@ -1,0 +1,118 @@
+/*
+ * demo.css — the static demo's pill (demo-boot.js). Only the app's theme tokens (themes.css), so it follows
+ * the light / dark theme. Desktop: bottom-left of the page area (right of the sidebar, which keeps its own
+ * footer); phones (≤ 899 px, like app.css): a compact «Демо» chip above the bottom bar that opens a card.
+ */
+.kch-demo {
+  position: fixed;
+  left: 16px;
+  bottom: 14px;
+  z-index: calc(var(--z-sidebar, 40) - 1);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100vw - 32px);
+  min-height: 30px;
+  padding: 3px 4px 3px 10px;
+  border-radius: 999px;
+  background: var(--menu-bg, #fff);
+  color: var(--text-muted, rgba(55, 53, 47, .7));
+  box-shadow: var(--shadow-menu, 0 0 0 1px rgba(15, 15, 15, .05), 0 3px 6px rgba(15, 15, 15, .1), 0 9px 24px rgba(15, 15, 15, .2));
+  font-family: var(--font-default, ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif);
+  font-size: 12px;
+  line-height: 1.3;
+  -webkit-font-smoothing: antialiased;
+  transition: left var(--dur, .2s) var(--ease, ease);
+}
+/* desktop: right of the expanded sidebar */
+@media (min-width: 900px) {
+  body:has(.app:not(.is-sidebar-collapsed) .sidebar) { --kch-demo-left: calc(var(--sidebar-w, 248px) + 16px); }
+  .kch-demo { left: var(--kch-demo-left, 16px); }
+}
+.kch-demo-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--color-orange, #D9730D);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-orange, #D9730D) 22%, transparent);
+}
+.kch-demo-label {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text, #37352F);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.kch-demo-toggle { display: none; }
+.kch-demo-panel { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.kch-demo-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kch-demo-note::before { content: "·"; margin: 0 6px 0 2px; }
+.kch-demo-actions, .kch-demo-confirm { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; }
+.kch-demo-confirm { display: none; }
+.kch-demo[data-state="confirm"] .kch-demo-note,
+.kch-demo[data-state="confirm"] .kch-demo-actions { display: none; }
+.kch-demo[data-state="confirm"] .kch-demo-confirm { display: inline-flex; }
+.kch-demo-ask { margin: 0 6px 0 2px; color: var(--text, #37352F); white-space: nowrap; }
+
+.kch-demo-btn, .kch-demo-toggle {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text, #37352F);
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kch-demo-btn--accent { color: var(--accent-text, #1B69B8); }
+.kch-demo-btn--danger { color: var(--danger, #E03E3E); }
+.kch-demo-btn:disabled { opacity: .6; cursor: default; }
+@media (hover: hover) {
+  .kch-demo-btn:hover, .kch-demo-toggle:hover { background: var(--hover, rgba(55, 53, 47, .08)); }
+}
+.kch-demo-btn:active, .kch-demo-toggle:active { background: var(--active, rgba(55, 53, 47, .16)); }
+.kch-demo-btn:focus-visible, .kch-demo-toggle:focus-visible { outline: 2px solid var(--focus, rgba(35, 131, 226, .57)); outline-offset: 1px; }
+
+/* phones: a chip above the bottom bar; tap → a small card */
+@media (max-width: 899px) {
+  .kch-demo {
+    left: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+    padding: 2px;
+    border-radius: 16px;
+    max-width: calc(100vw - 24px);
+  }
+  body:has(.bottombar) .kch-demo { bottom: calc(var(--bottombar-h, 56px) + env(safe-area-inset-bottom) + 10px); }
+  .kch-demo-label { display: none; }
+  .kch-demo-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0;
+    height: 28px;
+    padding: 0 8px 0 10px;
+    font-weight: 600;
+  }
+  .kch-demo-chevron { margin-left: 4px; transition: transform var(--dur, .2s) var(--ease, ease); }
+  .kch-demo.is-open .kch-demo-chevron { transform: rotate(180deg); }
+  .kch-demo-panel {
+    display: none;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 2px 10px 8px;
+  }
+  .kch-demo.is-open .kch-demo-panel { display: flex; }
+  .kch-demo-note { white-space: normal; }
+  .kch-demo-note::before { content: none; }
+  .kch-demo-actions, .kch-demo-confirm { margin-left: -8px; flex-wrap: wrap; }
+  .kch-demo-ask { white-space: normal; margin: 0 0 4px 8px; flex-basis: 100%; }
+  .kch-demo-btn { height: 36px; }
+}
+@media print { .kch-demo { display: none; } }

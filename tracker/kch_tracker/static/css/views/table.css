@@ -1,0 +1,180 @@
+/*
+ * views/table.css — the Notion table view («Таблица», views/backlog.js TaskTable; also the linked view of the
+ * person pages). Builds on the TABLE block of css/app.css (.nt-scroll .nt-table .nt-th .nt-cell .nt-row .nt-group
+ * .nt-add-row .nt-footer .nt-calc …); tokens from css/themes.css ONLY (right in light, dark and inside any era scope).
+ *
+ *   .kt-scroll / .kt-table        our table (title column width, header buttons, spacer rows)
+ *   .kt-th-btn                    the header cell is a button → column menu (sort / filter / group / hide)
+ *   .kt-sort-mark                 ↑ / ↓ of the sorted column
+ *   .kt-spacer                    windowing spacer rows (height set inline)
+ *   .nt-row[data-viewer=<c>]      somebody has this task open: a presence dot in their era accent
+ *   .kt-when                      «Когда» (computed); .is-warn = soft data-quality tint (also on date cells)
+ *   .kt-calc-count .kt-arch-hint  footer «Количество N · скрыто в архиве: M»;  .kt-calc-btn «Подсчитать»
+ *   .kt-group-none                «Без статуса» / «Без стрима» group label
+ *   .kt-empty-row                 «Нет задач по этим фильтрам» inside the table
+ *   .kt-mtable .kt-mrow .kt-mcell .kt-m-line .kt-m-title .kt-m-meta   phones: the Notion mobile list
+ */
+
+.kt-table { --nt-title-w: 340px; }
+
+/* header: the whole cell is a button (keyboard + screen readers) */
+.kt-table .nt-th { padding: 0; }
+.kt-th-btn {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: var(--row-h);
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kt-th-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
+.kt-th-btn .nt-th-inner { width: 100%; }
+.kt-sort-mark { flex: none; margin-left: auto; color: var(--accent-text); }
+.nt-th--sorted .nt-th-inner > .ui-icon:first-child { color: var(--accent-text); }
+
+/* one line per row, like Notion (and the windowing relies on equal row heights) */
+.kt-table .nt-cell .deps { white-space: nowrap; } /* .deps is white-space: normal in shell.css */
+
+/* windowing spacers: no grid lines, no background — and never a scroll-anchoring node (after a jump into a
+   spacer, anchoring to it would chase the re-rendered slice down to the end of the list) */
+.kt-scroll { overflow-anchor: none; }
+.kt-spacer, .kt-spacer > td { overflow-anchor: none; }
+.kt-spacer > td {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* presence: someone else has this task open (their era accent) */
+.kt-table .nt-row[data-viewer] > .nt-cell--title::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--kt-viewer, var(--accent-btn));
+  box-shadow: 0 0 0 2px var(--bg);
+  pointer-events: none;
+}
+.nt-row[data-viewer="default"] { --kt-viewer: var(--color-gray); }
+.nt-row[data-viewer="gray"] { --kt-viewer: var(--color-gray); }
+.nt-row[data-viewer="brown"] { --kt-viewer: var(--color-brown); }
+.nt-row[data-viewer="orange"] { --kt-viewer: var(--color-orange); }
+.nt-row[data-viewer="yellow"] { --kt-viewer: var(--color-yellow); }
+.nt-row[data-viewer="green"] { --kt-viewer: var(--color-green); }
+.nt-row[data-viewer="blue"] { --kt-viewer: var(--color-blue); }
+.nt-row[data-viewer="purple"] { --kt-viewer: var(--color-purple); }
+.nt-row[data-viewer="pink"] { --kt-viewer: var(--color-pink); }
+.nt-row[data-viewer="red"] { --kt-viewer: var(--color-red); }
+
+/* soft data-quality warnings (end < start, deadline < end): a faint --warning tint under the cell
+   (the ⚠ mark and the dotted underline come from app.css; hover still layers --row-hover on top) */
+.kt-table .nt-cell.is-warn { background-color: color-mix(in srgb, var(--warning) 9%, var(--bg)); }
+.kt-when { cursor: default; }
+
+/* footer */
+.kt-calc-count { white-space: nowrap; }
+.kt-count { font-variant-numeric: tabular-nums; }
+.kt-arch-sep { margin: 0 6px; color: var(--text-faint); }
+.kt-arch-hint {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: var(--fs-xs);
+}
+button.kt-arch-hint { cursor: pointer; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 2px; }
+@media (hover: hover) { button.kt-arch-hint:hover { color: var(--text-muted); text-decoration-color: currentColor; } }
+button.kt-arch-hint:focus-visible { outline: none; border-radius: var(--radius-sm); box-shadow: 0 0 0 2px var(--focus); }
+.kt-calc-btn {
+  display: block;
+  width: calc(100% + 16px);
+  height: calc(var(--row-h) - 2px);
+  margin: 0 -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+@media (hover: hover) { .kt-calc-btn:hover { background: var(--hover); } }
+.kt-calc-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
+.nt-calc--empty:focus-within { opacity: 1; }
+.kt-calc-none { cursor: default; }
+
+/* groups */
+.kt-group-none { color: var(--text-muted); font-size: var(--fs-sm); }
+.nt-group .person-chip { font-size: var(--fs-sm); }
+
+/* ── phones: the Notion mobile list ────────────────────────────────────────────── */
+.kt-mtable { width: 100%; }
+.kt-mtable .kt-mcell {
+  height: auto;
+  padding: 9px 4px 9px 2px;
+  white-space: normal;
+  overflow: hidden;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.kt-mtable .kt-mcell:active { background-image: linear-gradient(var(--hover), var(--hover)); }
+.kt-m-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  height: 22px;
+  font-size: 15px;
+  line-height: 22px;
+}
+.kt-m-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.kt-m-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  margin-top: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.kt-m-meta > * { flex: none; }
+.kt-m-meta .person-chip { gap: 4px; }
+.kt-m-meta .when { margin-left: 2px; }
+.kt-m-warn { display: inline-flex; }
+.kt-m-warn .warn-mark { margin-right: 0; }
+.kt-mtable .nt-row.is-archived .kt-m-title { text-decoration: line-through; text-decoration-color: var(--text-faint); color: var(--text-faint); }
+.kt-mtable .nt-row[data-viewer] > .nt-cell--title::before { left: auto; right: 4px; top: 20px; }
+.kt-mtable .nt-footer > td { text-align: left; padding-left: 2px; }
+.kt-mtable .nt-group-head { padding-left: 0; }
+
+/* filtered to nothing: the empty state sits inside the table (header and «+ Новая» stay) */
+.kt-empty-row > td { padding: 0; border-bottom: 1px solid var(--divider); background: var(--bg); }
+.kt-empty-row .empty {
+  position: sticky;
+  left: 0;
+  width: min(560px, calc(100cqi - 2 * var(--bleed, 16px)));
+  padding: 28px 16px;
+}

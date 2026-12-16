@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>КЧ Трекер</title>
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="#FFFFFF" stroke="#E3E2E0" stroke-width="16"/>
+  <rect x="146" y="146" width="220" height="220" rx="46" fill="none" stroke="#191919" stroke-width="34"/>
+  <path d="M196 262 L240 306 L320 218" fill="none" stroke="#191919" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

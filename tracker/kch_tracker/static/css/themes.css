@@ -1,0 +1,638 @@
+/*
+ * themes.css — KCH Tracker design tokens, Notion look (NOTION.md §4, §5).
+ * THE ONLY visual source of truth: app.css (and every view) uses ONLY these custom properties.
+ * No external resources: covers are pure CSS gradients/patterns, fonts are system stacks.
+ *
+ * ── How theming works ──────────────────────────────────────────────────────────────────────
+ *   <html data-theme="light">        light tokens (also the default on :root)
+ *   <html data-theme="dark">         dark tokens
+ *   <html> (no data-theme, or "system") → follows prefers-color-scheme
+ *   ANY element may set data-theme="dark" | "light" → that subtree is re-themed
+ *   (a person page of a dark era renders dark inside a light app).
+ *
+ *   Era page styles: <section data-era="<id>"> sets --cover, --page-font and --era-accent-*.
+ *   Dark eras (reputation, midnights): the element ALSO gets the dark tokens automatically
+ *   (selector [data-era="reputation"]:not([data-theme="light"])). The UI should still set
+ *   data-theme="dark" on the SAME element together with data-era (explicit, and it also makes
+ *   the subtree dark in any future era list) — notion.js eraPageAttrs(eraId) returns both.
+ *   Rule of thumb: put data-theme on the same element as data-era or on an ancestor of it,
+ *   never on a descendant (custom properties that reference tokens are resolved where declared).
+ *
+ *   Era covers can also be used without data-era: background: var(--cover-<id>) (theme-independent).
+ *   A small element that only shows a cover (gallery strip, cover-picker thumb) may carry
+ *   data-era — the page background rule below has zero specificity, so .gallery-card-cover /
+ *   .cover-thumb (background: var(--cover)) always win.
+ *
+ * ── Token list ─────────────────────────────────────────────────────────────────────────────
+ *  Surfaces   --bg --sidebar-bg --card-bg --menu-bg --callout-bg --code-bg --input-bg --overlay
+ *  Text       --text --text-solid (opaque; emoji) --text-muted --text-faint --sidebar-text --code-text --on-accent
+ *  Lines      --divider --border --border-strong --input-border
+ *  States     --hover --row-hover --active --sidebar-selected --selection --focus --row-selected
+ *  Accent     --accent-btn --accent-btn-hover --accent-btn-active --accent-text --accent-soft
+ *  Semantic   --danger --danger-bg --warning --success --today   (theme-independent: --badge-bg --badge-fg)
+ *  Elevation  --shadow-menu --shadow-card --shadow-card-hover --shadow-peek --shadow-modal --shadow-toast
+ *  Misc       --toast-bg --toast-text --toast-action --tooltip-bg --tooltip-text --timeline-weekend
+ *             --scrollbar-thumb --skeleton --skeleton-shine --switch-off --checkbox-border
+ *  Tags       --tag-<c>-bg --tag-<c>-fg          c ∈ default gray brown orange yellow green blue purple pink red
+ *  Blocks     --block-<c>-bg                      Notion "background" colors (callouts, board columns)
+ *  Text color --color-<c>                         Notion "text" colors («Когда», era links, presence dots)
+ *  Era        --cover --page-font --era-accent-bg --era-accent-fg --era-accent-text  (+ --cover-<era id>)
+ *  Type       --font-default --font-serif --font-mono --fs-xs --fs-sm --fs-md --fs-lg --fs-h3 --fs-h2 --fs-h1
+ *             --fs-title --fs-title-mobile --lh
+ *  Layout     --radius --radius-sm --radius-lg --sidebar-w --topbar-h --page-w --page-pad --peek-w
+ *             --row-h --bottombar-h
+ *  Motion     --dur-fast --dur --dur-peek --ease
+ *  Z-index    --z-sticky --z-sidebar --z-peek --z-overlay --z-menu --z-toast --z-tooltip
+ *
+ * Deviations from NOTION.md §4 (for WCAG AA ≥ 4.5 with 14 px text; tests/js/themes-contrast.test.mjs):
+ *   --text-muted light rgba(55,53,47,.70) (spec .65 = 4.2 on white, 4.1 on the sidebar)
+ *   --text-muted dark  rgba(255,255,255,.50) (spec .46 = 4.4 on --card-bg #252525)
+ *   --accent-btn #1F74D4 (Notion #2383E2 = 3.9 with white; same hue, ~8 % darker), hover/active darker still
+ *   --accent-text light #1B69B8 (Notion #2383E2 = 3.3 on the --accent-soft filter pill)
+ *   Tag, text-color and all other values are the spec values verbatim.
+ */
+
+/* ── Theme-independent tokens ──────────────────────────────────────────────────────────── */
+:root {
+  --font-default: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", Helvetica, "Apple Color Emoji", Arial, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol";
+  --font-serif: Lyon-Text, Georgia, ui-serif, serif;
+  --font-mono: iawriter-mono, Nitti, Menlo, Courier, monospace;
+  --font-code: "SFMono-Regular", Menlo, Consolas, "PT Mono", "Liberation Mono", Courier, monospace;
+  --page-font: var(--font-default);
+
+  --fs-xs: 12px;          /* small / captions / section labels */
+  --fs-sm: 14px;          /* UI, database, sidebar */
+  --fs-md: 16px;          /* page text */
+  --fs-lg: 18px;
+  --fs-h3: 20px;
+  --fs-h2: 24px;
+  --fs-h1: 30px;
+  --fs-title: 40px;
+  --fs-title-mobile: 32px;
+  --lh: 1.5;
+
+  --radius: 6px;
+  --radius-sm: 4px;
+  --radius-lg: 10px;
+
+  --sidebar-w: 248px;
+  --topbar-h: 44px;
+  --page-w: 900px;        /* default page column incl. padding (Notion) → 708 px text */
+  --page-pad: 96px;
+  --peek-w: clamp(420px, 46vw, 780px);
+  --row-h: 33px;
+  --bottombar-h: 56px;
+
+  --dur-fast: 100ms;
+  --dur: 150ms;
+  --dur-peek: 200ms;
+  --ease: cubic-bezier(.2, 0, 0, 1);
+
+  --z-sticky: 3;
+  --z-sidebar: 40;
+  --z-peek: 60;
+  --z-overlay: 80;
+  --z-menu: 100;
+  --z-toast: 120;
+  --z-tooltip: 130;
+
+  /* unread badges (sidebar «Лента», bottom bar): one fixed red in both themes (Notion), white text 4.8:1 */
+  --badge-bg: #D13B3B;
+  --badge-fg: #FFFFFF;
+
+  /* Era covers — Notion-like gradient covers, own drawings, CSS only (NOTION.md §5) */
+  --cover-default:
+    radial-gradient(60% 120% at 85% 0%, rgba(255, 255, 255, .6) 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(120deg, #E8E4DE 0%, #D9D4CC 55%, #EDEAE5 100%);
+  --cover-debut:
+    radial-gradient(90% 140% at 10% 115%, rgba(13, 110, 100, .85) 0%, rgba(13, 110, 100, 0) 60%),
+    radial-gradient(70% 120% at 90% -10%, rgba(232, 248, 240, .95) 0%, rgba(232, 248, 240, 0) 62%),
+    radial-gradient(35% 60% at 62% 58%, rgba(167, 226, 200, .6) 0%, rgba(167, 226, 200, 0) 70%),
+    linear-gradient(115deg, #1C8579 0%, #45AF97 40%, #9FDDC2 75%, #E4F5EC 100%);
+  /* sparkles (fearless, speaknow, showgirl) = dots at irregular positions inside three tiles of unrelated
+     sizes, varied size / opacity — reads as glitter, not as a dot grid (no lattice rows) */
+  --cover-fearless:
+    repeating-linear-gradient(115deg, rgba(255, 255, 255, 0) 0 26px, rgba(255, 255, 255, .15) 26px 28px, rgba(255, 255, 255, 0) 28px 64px),
+    radial-gradient(circle at 235px 147px, rgba(255, 250, 230, .68) 0 1.1px, rgba(255, 250, 230, 0) 1.9px) 0 0 / 311px 181px,
+    radial-gradient(circle at 304px 52px, rgba(255, 250, 230, .76) 0 .7px, rgba(255, 250, 230, 0) 1.5px) 0 0 / 311px 181px,
+    radial-gradient(circle at 99px 28px, rgba(255, 255, 255, .5) 0 .9px, rgba(255, 255, 255, 0) 1.7px) 0 0 / 311px 181px,
+    radial-gradient(circle at 25px 156px, rgba(255, 250, 230, .78) 0 1.2px, rgba(255, 250, 230, 0) 2.0px) 0 0 / 311px 181px,
+    radial-gradient(circle at 84px 163px, rgba(255, 255, 255, .48) 0 .6px, rgba(255, 255, 255, 0) 1.4px) 0 0 / 311px 181px,
+    radial-gradient(circle at 101px 65px, rgba(255, 250, 230, .61) 0 1.0px, rgba(255, 250, 230, 0) 1.8px) 0 0 / 311px 181px,
+    radial-gradient(circle at 155px 54px, rgba(255, 250, 230, .7) 0 .7px, rgba(255, 250, 230, 0) 1.5px) 0 0 / 239px 163px,
+    radial-gradient(circle at 173px 25px, rgba(255, 250, 230, .65) 0 .7px, rgba(255, 250, 230, 0) 1.5px) 0 0 / 239px 163px,
+    radial-gradient(circle at 145px 25px, rgba(255, 250, 230, .83) 0 .8px, rgba(255, 250, 230, 0) 1.6px) 0 0 / 239px 163px,
+    radial-gradient(circle at 135px 77px, rgba(255, 255, 255, .65) 0 .5px, rgba(255, 255, 255, 0) 1.3px) 0 0 / 239px 163px,
+    radial-gradient(circle at 220px 78px, rgba(255, 255, 255, .87) 0 .7px, rgba(255, 255, 255, 0) 1.5px) 0 0 / 239px 163px,
+    radial-gradient(circle at 4px 58px, rgba(255, 255, 255, .68) 0 1.4px, rgba(255, 255, 255, 0) 2.2px) 0 0 / 401px 221px,
+    radial-gradient(circle at 366px 105px, rgba(255, 255, 255, .84) 0 1.6px, rgba(255, 255, 255, 0) 2.4px) 0 0 / 401px 221px,
+    radial-gradient(circle at 142px 90px, rgba(255, 250, 230, .46) 0 1.4px, rgba(255, 250, 230, 0) 2.2px) 0 0 / 401px 221px,
+    radial-gradient(60% 120% at 22% 18%, rgba(255, 249, 226, .95) 0%, rgba(255, 249, 226, 0) 60%),
+    linear-gradient(120deg, #B98A1C 0%, #D8B14A 28%, #F0DA9A 56%, #E0BE66 78%, #FAF0CF 100%);
+  --cover-speaknow:
+    radial-gradient(circle at 169px 42px, rgba(255, 255, 255, .49) 0 .8px, rgba(255, 255, 255, 0) 1.6px) 0 0 / 331px 197px,
+    radial-gradient(circle at 278px 28px, rgba(255, 255, 255, .9) 0 .8px, rgba(255, 255, 255, 0) 1.6px) 0 0 / 331px 197px,
+    radial-gradient(circle at 113px 13px, rgba(255, 240, 255, .48) 0 .6px, rgba(255, 240, 255, 0) 1.4px) 0 0 / 331px 197px,
+    radial-gradient(circle at 50px 145px, rgba(255, 255, 255, .92) 0 .8px, rgba(255, 255, 255, 0) 1.6px) 0 0 / 331px 197px,
+    radial-gradient(circle at 326px 164px, rgba(255, 255, 255, .74) 0 .9px, rgba(255, 255, 255, 0) 1.7px) 0 0 / 331px 197px,
+    radial-gradient(circle at 207px 16px, rgba(255, 255, 255, .73) 0 1.1px, rgba(255, 255, 255, 0) 1.9px) 0 0 / 331px 197px,
+    radial-gradient(circle at 72px 78px, rgba(255, 255, 255, .74) 0 .7px, rgba(255, 255, 255, 0) 1.5px) 0 0 / 263px 151px,
+    radial-gradient(circle at 96px 30px, rgba(255, 255, 255, .64) 0 .7px, rgba(255, 255, 255, 0) 1.5px) 0 0 / 263px 151px,
+    radial-gradient(circle at 36px 19px, rgba(255, 240, 255, .79) 0 .7px, rgba(255, 240, 255, 0) 1.5px) 0 0 / 263px 151px,
+    radial-gradient(circle at 222px 84px, rgba(255, 240, 255, .63) 0 .7px, rgba(255, 240, 255, 0) 1.5px) 0 0 / 263px 151px,
+    radial-gradient(circle at 131px 50px, rgba(255, 255, 255, .49) 0 .8px, rgba(255, 255, 255, 0) 1.6px) 0 0 / 263px 151px,
+    radial-gradient(circle at 157px 138px, rgba(255, 240, 255, .81) 0 1.5px, rgba(255, 240, 255, 0) 2.3px) 0 0 / 419px 233px,
+    radial-gradient(circle at 151px 159px, rgba(255, 255, 255, .71) 0 1.8px, rgba(255, 255, 255, 0) 2.6px) 0 0 / 419px 233px,
+    radial-gradient(circle at 88px 197px, rgba(255, 240, 255, .66) 0 1.4px, rgba(255, 240, 255, 0) 2.2px) 0 0 / 419px 233px,
+    radial-gradient(80% 140% at 88% -5%, rgba(236, 225, 250, .95) 0%, rgba(236, 225, 250, 0) 60%),
+    linear-gradient(125deg, #56288C 0%, #8850C4 42%, #BE9BE4 78%, #E9DDF7 100%);
+  --cover-red:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, .07) 0 2px, rgba(255, 255, 255, 0) 2px 26px),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, .07) 0 2px, rgba(255, 255, 255, 0) 2px 26px),
+    repeating-linear-gradient(90deg, rgba(50, 0, 12, .22) 0 10px, rgba(50, 0, 12, 0) 10px 52px),
+    repeating-linear-gradient(0deg, rgba(50, 0, 12, .22) 0 10px, rgba(50, 0, 12, 0) 10px 52px),
+    linear-gradient(135deg, #641626 0%, #9E1B2F 48%, #C6363E 100%);
+  /* sky blue → white: soft clouds and a bright horizon (no hard band — it read as a rendering seam) */
+  --cover-1989:
+    radial-gradient(38% 55% at 24% 34%, rgba(255, 255, 255, .7) 0%, rgba(255, 255, 255, 0) 70%),
+    radial-gradient(28% 45% at 72% 24%, rgba(255, 255, 255, .55) 0%, rgba(255, 255, 255, 0) 70%),
+    radial-gradient(22% 30% at 52% 48%, rgba(255, 255, 255, .35) 0%, rgba(255, 255, 255, 0) 70%),
+    radial-gradient(120% 60% at 50% 110%, rgba(255, 255, 255, .85) 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(180deg, #5AA6DB 0%, #8CC6EB 44%, #CBE7F7 76%, #F4FAFD 100%);
+  /* graphite newsprint: fine print lines only (the vertical column rules looked like tile seams) */
+  --cover-reputation:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, .035) 0 1px, rgba(255, 255, 255, 0) 1px 5px),
+    radial-gradient(70% 140% at 100% 0%, rgba(150, 158, 166, .45) 0%, rgba(150, 158, 166, 0) 60%),
+    radial-gradient(50% 90% at 0% 100%, rgba(58, 110, 80, .28) 0%, rgba(58, 110, 80, 0) 70%),
+    linear-gradient(160deg, #0A0B0C 0%, #1B1E21 55%, #3A3F44 100%);
+  --cover-lover:
+    radial-gradient(34% 70% at 18% 30%, rgba(255, 255, 255, .6) 0%, rgba(255, 255, 255, 0) 70%),
+    radial-gradient(30% 60% at 80% 72%, rgba(255, 255, 255, .5) 0%, rgba(255, 255, 255, 0) 70%),
+    linear-gradient(110deg, #F5AECC 0%, #F8D0E1 28%, #C6DBF5 62%, #D6C4F1 100%);
+  /* misty forest: three staggered tree layers (co-prime widths, different heights and opacities), fog
+     between the near and the far trees, a pale ground instead of a dark band */
+  --cover-folklore:
+    conic-gradient(from 148deg at 50% 0%, rgba(66, 78, 74, .8) 0deg 64deg, rgba(66, 78, 74, 0) 64deg) 0 100% / 57px 26% repeat-x,
+    conic-gradient(from 151deg at 50% 0%, rgba(70, 83, 78, .75) 0deg 58deg, rgba(70, 83, 78, 0) 58deg) 31px 100% / 89px 34% repeat-x,
+    radial-gradient(140% 38% at 50% 78%, rgba(238, 240, 238, .7) 0%, rgba(238, 240, 238, 0) 70%),
+    conic-gradient(from 152deg at 50% 0%, rgba(96, 110, 104, .5) 0deg 56deg, rgba(96, 110, 104, 0) 56deg) 21px 100% / 41px 43% repeat-x,
+    conic-gradient(from 154deg at 50% 0%, rgba(104, 118, 112, .42) 0deg 52deg, rgba(104, 118, 112, 0) 52deg) 7px 100% / 67px 50% repeat-x,
+    radial-gradient(140% 30% at 50% 55%, rgba(240, 242, 240, .6) 0%, rgba(240, 242, 240, 0) 70%),
+    conic-gradient(from 156deg at 50% 0%, rgba(126, 139, 134, .3) 0deg 48deg, rgba(126, 139, 134, 0) 48deg) 9px 100% / 26px 60% repeat-x,
+    conic-gradient(from 157deg at 50% 0%, rgba(130, 143, 138, .25) 0deg 46deg, rgba(130, 143, 138, 0) 46deg) 17px 100% / 37px 66% repeat-x,
+    linear-gradient(180deg, #EEF0EE 0%, #DCE1DE 45%, #C4CCC8 80%, #B6C0BB 100%);
+  --cover-evermore:
+    repeating-linear-gradient(90deg, rgba(40, 18, 6, .3) 0 16px, rgba(40, 18, 6, 0) 16px 48px),
+    repeating-linear-gradient(0deg, rgba(40, 18, 6, .3) 0 16px, rgba(40, 18, 6, 0) 16px 48px),
+    repeating-linear-gradient(90deg, rgba(255, 222, 184, 0) 0 30px, rgba(255, 222, 184, .2) 30px 32px, rgba(255, 222, 184, 0) 32px 48px),
+    repeating-linear-gradient(0deg, rgba(255, 222, 184, 0) 0 30px, rgba(255, 222, 184, .2) 30px 32px, rgba(255, 222, 184, 0) 32px 48px),
+    linear-gradient(135deg, #6E3314 0%, #95471B 50%, #B7662F 100%);
+  --cover-midnights:
+    radial-gradient(circle, rgba(255, 255, 255, .95) 0 .8px, rgba(255, 255, 255, 0) 1.3px) 0 0 / 61px 53px,
+    radial-gradient(circle, rgba(255, 255, 255, .7) 0 .7px, rgba(255, 255, 255, 0) 1.2px) 23px 17px / 37px 41px,
+    radial-gradient(circle, rgba(255, 255, 255, .55) 0 .6px, rgba(255, 255, 255, 0) 1.1px) 7px 29px / 83px 67px,
+    radial-gradient(circle, rgba(255, 255, 255, .9) 0 1.1px, rgba(255, 255, 255, 0) 1.8px) 41px 5px / 131px 97px,
+    radial-gradient(circle, rgba(242, 198, 222, .9) 0 1px, rgba(242, 198, 222, 0) 1.6px) 11px 31px / 97px 71px,
+    radial-gradient(90% 130% at 85% 110%, rgba(125, 95, 210, .55) 0%, rgba(125, 95, 210, 0) 60%),
+    radial-gradient(60% 90% at 10% -10%, rgba(80, 110, 200, .35) 0%, rgba(80, 110, 200, 0) 60%),
+    linear-gradient(165deg, #090F2E 0%, #1A2156 52%, #3A3190 100%);
+  --cover-ttpd:
+    linear-gradient(90deg, rgba(176, 74, 62, 0) 0 72px, rgba(176, 74, 62, .38) 72px 73px, rgba(176, 74, 62, 0) 73px),
+    repeating-linear-gradient(180deg, rgba(120, 98, 66, 0) 0 25px, rgba(120, 98, 66, .17) 25px 26px),
+    radial-gradient(120% 160% at 50% 0%, rgba(255, 252, 244, .8) 0%, rgba(255, 252, 244, 0) 60%),
+    linear-gradient(180deg, #F4ECDC 0%, #E5D6B8 100%);
+  --cover-showgirl:
+    radial-gradient(circle at 152px 25px, rgba(255, 244, 214, .66) 0 .6px, rgba(255, 244, 214, 0) 1.4px) 0 0 / 293px 173px,
+    radial-gradient(circle at 275px 95px, rgba(255, 255, 255, .58) 0 .7px, rgba(255, 255, 255, 0) 1.5px) 0 0 / 293px 173px,
+    radial-gradient(circle at 11px 60px, rgba(255, 255, 255, .5) 0 1.0px, rgba(255, 255, 255, 0) 1.8px) 0 0 / 293px 173px,
+    radial-gradient(circle at 259px 111px, rgba(255, 250, 235, .82) 0 .6px, rgba(255, 250, 235, 0) 1.4px) 0 0 / 293px 173px,
+    radial-gradient(circle at 187px 18px, rgba(255, 255, 255, .74) 0 .7px, rgba(255, 255, 255, 0) 1.5px) 0 0 / 293px 173px,
+    radial-gradient(circle at 92px 162px, rgba(255, 250, 235, .63) 0 .7px, rgba(255, 250, 235, 0) 1.5px) 0 0 / 293px 173px,
+    radial-gradient(circle at 192px 150px, rgba(255, 244, 214, .74) 0 .8px, rgba(255, 244, 214, 0) 1.6px) 0 0 / 293px 173px,
+    radial-gradient(circle at 246px 49px, rgba(255, 250, 235, .85) 0 1.0px, rgba(255, 250, 235, 0) 1.8px) 0 0 / 293px 173px,
+    radial-gradient(circle at 87px 50px, rgba(255, 250, 235, .61) 0 1.1px, rgba(255, 250, 235, 0) 1.9px) 0 0 / 293px 173px,
+    radial-gradient(circle at 212px 54px, rgba(255, 255, 255, .5) 0 .8px, rgba(255, 255, 255, 0) 1.6px) 0 0 / 227px 139px,
+    radial-gradient(circle at 13px 74px, rgba(255, 244, 214, .86) 0 1.0px, rgba(255, 244, 214, 0) 1.8px) 0 0 / 227px 139px,
+    radial-gradient(circle at 88px 31px, rgba(255, 244, 214, .72) 0 .7px, rgba(255, 244, 214, 0) 1.5px) 0 0 / 227px 139px,
+    radial-gradient(circle at 203px 120px, rgba(255, 244, 214, .52) 0 .8px, rgba(255, 244, 214, 0) 1.6px) 0 0 / 227px 139px,
+    radial-gradient(circle at 162px 34px, rgba(255, 244, 214, .57) 0 .9px, rgba(255, 244, 214, 0) 1.7px) 0 0 / 227px 139px,
+    radial-gradient(circle at 143px 40px, rgba(255, 250, 235, .5) 0 1.0px, rgba(255, 250, 235, 0) 1.8px) 0 0 / 227px 139px,
+    radial-gradient(circle at 102px 46px, rgba(255, 255, 255, .48) 0 .7px, rgba(255, 255, 255, 0) 1.5px) 0 0 / 227px 139px,
+    radial-gradient(circle at 217px 104px, rgba(255, 255, 255, .79) 0 1.3px, rgba(255, 255, 255, 0) 2.1px) 0 0 / 389px 241px,
+    radial-gradient(circle at 117px 210px, rgba(255, 255, 255, .72) 0 1.9px, rgba(255, 255, 255, 0) 2.7px) 0 0 / 389px 241px,
+    radial-gradient(circle at 231px 195px, rgba(255, 255, 255, .94) 0 1.4px, rgba(255, 255, 255, 0) 2.2px) 0 0 / 389px 241px,
+    radial-gradient(circle at 197px 129px, rgba(255, 255, 255, .58) 0 1.5px, rgba(255, 255, 255, 0) 2.3px) 0 0 / 389px 241px,
+    radial-gradient(70% 120% at 100% 100%, rgba(80, 200, 165, .6) 0%, rgba(80, 200, 165, 0) 60%),
+    linear-gradient(120deg, #E4570D 0%, #F39447 36%, #F7C38A 58%, #A3E3CD 82%, #5BC6A7 100%);
+  --cover: var(--cover-default);
+}
+
+/* ── Light (default) ────────────────────────────────────────────────────────────────────── */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #FFFFFF;
+  --sidebar-bg: #F7F7F5;
+  --card-bg: #FFFFFF;
+  --menu-bg: #FFFFFF;
+  --callout-bg: #F1F1EF;
+  --code-bg: rgba(135, 131, 120, .15);
+  --input-bg: rgba(242, 241, 238, .6);
+  --overlay: rgba(15, 15, 15, .6);
+
+  --text: #37352F;
+  --text-solid: #37352F;     /* opaque text color: emoji glyphs take the ALPHA of `color` (Chromium) */
+  --text-muted: rgba(55, 53, 47, .7);
+  --text-faint: rgba(55, 53, 47, .45);
+  --sidebar-text: #5F5E5B;
+  --code-text: #EB5757;
+  --on-accent: #FFFFFF;
+
+  --divider: rgba(55, 53, 47, .09);
+  --border: rgba(55, 53, 47, .16);
+  --border-strong: rgba(55, 53, 47, .3);
+  --input-border: rgba(15, 15, 15, .1);
+
+  --hover: rgba(55, 53, 47, .06);
+  --row-hover: rgba(55, 53, 47, .03);
+  --active: rgba(55, 53, 47, .12);
+  --sidebar-selected: rgba(55, 53, 47, .08);
+  --selection: rgba(35, 131, 226, .28);
+  --focus: rgba(35, 131, 226, .57);
+  --row-selected: rgba(35, 131, 226, .08);
+
+  --accent-btn: #1F74D4;
+  --accent-btn-hover: #1A67BF;
+  --accent-btn-active: #155AA8;
+  --accent-text: #1B69B8;
+  --accent-soft: rgba(35, 131, 226, .14);
+
+  --danger: #E03E3E;
+  --danger-bg: #FBE4E4;
+  --warning: #D9730D;
+  --success: #0F7B6C;
+  --today: #EB5757;
+
+  --shadow-menu: rgba(15, 15, 15, .05) 0 0 0 1px, rgba(15, 15, 15, .1) 0 3px 6px, rgba(15, 15, 15, .2) 0 9px 24px;
+  --shadow-card: rgba(15, 15, 15, .1) 0 0 0 1px, rgba(15, 15, 15, .1) 0 2px 4px;
+  --shadow-card-hover: rgba(15, 15, 15, .1) 0 0 0 1px, rgba(15, 15, 15, .12) 0 3px 8px;
+  --shadow-peek: rgba(15, 15, 15, .04) 0 0 0 1px, rgba(15, 15, 15, .03) 0 3px 6px, rgba(15, 15, 15, .06) 0 9px 24px;
+  --shadow-modal: rgba(15, 15, 15, .05) 0 0 0 1px, rgba(15, 15, 15, .1) 0 5px 10px, rgba(15, 15, 15, .2) 0 15px 40px;
+  --shadow-toast: rgba(15, 15, 15, .1) 0 0 0 1px, rgba(15, 15, 15, .2) 0 5px 10px, rgba(15, 15, 15, .3) 0 15px 40px;
+
+  --toast-bg: #2F2F2E;
+  --toast-text: #FFFFFF;
+  --toast-action: #8BC2F0;
+  --tooltip-bg: #0F0F0F;
+  --tooltip-text: #FFFFFF;
+  --timeline-weekend: rgba(55, 53, 47, .035);
+  --scrollbar-thumb: #D3D1CB;
+  --skeleton: rgba(55, 53, 47, .07);
+  --skeleton-shine: rgba(255, 255, 255, .6);
+  --switch-off: rgba(135, 131, 120, .3);
+  --checkbox-border: rgba(55, 53, 47, .7);
+
+  /* Notion select/tag colors — bg / fg */
+  --tag-default-bg: rgba(227, 226, 224, .5);  --tag-default-fg: #32302C;
+  --tag-gray-bg: #E3E2E0;    --tag-gray-fg: #32302C;
+  --tag-brown-bg: #EEE0DA;   --tag-brown-fg: #442A1E;
+  --tag-orange-bg: #FADEC9;  --tag-orange-fg: #49290E;
+  --tag-yellow-bg: #FDECC8;  --tag-yellow-fg: #402C1B;
+  --tag-green-bg: #DBEDDB;   --tag-green-fg: #1C3829;
+  --tag-blue-bg: #D3E5EF;    --tag-blue-fg: #183347;
+  --tag-purple-bg: #E8DEEE;  --tag-purple-fg: #412454;
+  --tag-pink-bg: #F5E0E9;    --tag-pink-fg: #4C2337;
+  --tag-red-bg: #FFE2DD;     --tag-red-fg: #5D1715;
+
+  /* Notion block background colors (callouts, board columns) */
+  --block-default-bg: #F1F1EF;
+  --block-gray-bg: #F1F1EF;
+  --block-brown-bg: #F4EEEE;
+  --block-orange-bg: #FBECDD;
+  --block-yellow-bg: #FBF3DB;
+  --block-green-bg: #EDF3EC;
+  --block-blue-bg: #E7F3F8;
+  --block-purple-bg: #F6F3F9;
+  --block-pink-bg: #FAF1F5;
+  --block-red-bg: #FDEBEC;
+
+  /* Notion text colors */
+  --color-default: #37352F;
+  --color-gray: #9B9A97;
+  --color-brown: #9F6B53;
+  --color-orange: #D9730D;
+  --color-yellow: #CB912F;
+  --color-green: #0F7B6C;
+  --color-blue: #0B6E99;
+  --color-purple: #9065B0;
+  --color-pink: #C14C8A;
+  --color-red: #E03E3E;
+}
+
+/* ── Dark: explicit, subtree, and dark eras ─────────────────────────────────────────────── */
+:root[data-theme="dark"],
+[data-theme="dark"],
+[data-era="reputation"]:not([data-theme="light"]),
+[data-era="midnights"]:not([data-theme="light"]) {
+  color-scheme: dark;
+  --bg: #191919;
+  --sidebar-bg: #202020;
+  --card-bg: #252525;
+  --menu-bg: #252525;
+  --callout-bg: #252525;
+  --code-bg: rgba(135, 131, 120, .15);
+  --input-bg: rgba(255, 255, 255, .055);
+  --overlay: rgba(0, 0, 0, .6);
+
+  --text: rgba(255, 255, 255, .81);
+  --text-solid: #D4D4D4;
+  --text-muted: rgba(255, 255, 255, .5);
+  --text-faint: rgba(255, 255, 255, .28);
+  --sidebar-text: rgba(255, 255, 255, .64);
+  --code-text: #FF7369;
+  --on-accent: #FFFFFF;
+
+  --divider: rgba(255, 255, 255, .094);
+  --border: rgba(255, 255, 255, .13);
+  --border-strong: rgba(255, 255, 255, .26);
+  --input-border: rgba(255, 255, 255, .075);
+
+  --hover: rgba(255, 255, 255, .055);
+  --row-hover: rgba(255, 255, 255, .03);
+  --active: rgba(255, 255, 255, .1);
+  --sidebar-selected: rgba(255, 255, 255, .07);
+  --selection: rgba(35, 131, 226, .35);
+  --focus: rgba(35, 131, 226, .7);
+  --row-selected: rgba(35, 131, 226, .15);
+
+  --accent-btn: #1F74D4;
+  --accent-btn-hover: #1A67BF;
+  --accent-btn-active: #155AA8;
+  --accent-text: #529CCA;
+  --accent-soft: rgba(35, 131, 226, .2);
+
+  --danger: #FF7369;
+  --danger-bg: rgba(255, 115, 105, .14);
+  --warning: #FFA344;
+  --success: #4DAB9A;
+  --today: #EB5757;
+
+  --shadow-menu: rgba(15, 15, 15, .1) 0 0 0 1px, rgba(15, 15, 15, .2) 0 3px 6px, rgba(15, 15, 15, .4) 0 9px 24px;
+  --shadow-card: rgba(255, 255, 255, .07) 0 0 0 1px, rgba(15, 15, 15, .2) 0 2px 4px;
+  --shadow-card-hover: rgba(255, 255, 255, .1) 0 0 0 1px, rgba(15, 15, 15, .3) 0 3px 8px;
+  --shadow-peek: rgba(255, 255, 255, .06) 0 0 0 1px, rgba(15, 15, 15, .2) 0 3px 6px, rgba(15, 15, 15, .4) 0 9px 24px;
+  --shadow-modal: rgba(15, 15, 15, .1) 0 0 0 1px, rgba(15, 15, 15, .2) 0 5px 10px, rgba(15, 15, 15, .4) 0 15px 40px;
+  --shadow-toast: rgba(255, 255, 255, .08) 0 0 0 1px, rgba(15, 15, 15, .3) 0 5px 10px, rgba(15, 15, 15, .5) 0 15px 40px;
+
+  --toast-bg: #373737;
+  --toast-text: #FFFFFF;
+  --toast-action: #8BC2F0;
+  --tooltip-bg: #0F0F0F;
+  --tooltip-text: #FFFFFF;
+  --timeline-weekend: rgba(255, 255, 255, .025);
+  --scrollbar-thumb: #474C50;
+  --skeleton: rgba(255, 255, 255, .07);
+  --skeleton-shine: rgba(255, 255, 255, .06);
+  --switch-off: rgba(202, 204, 206, .3);
+  --checkbox-border: rgba(255, 255, 255, .5);
+
+  --tag-default-bg: #373737;  --tag-default-fg: rgba(255, 255, 255, .81);
+  --tag-gray-bg: #5A5A5A;    --tag-gray-fg: #FFFFFF;
+  --tag-brown-bg: #603B2C;   --tag-brown-fg: #FFFFFF;
+  --tag-orange-bg: #854C1D;  --tag-orange-fg: #FFFFFF;
+  --tag-yellow-bg: #89632A;  --tag-yellow-fg: #FFFFFF;
+  --tag-green-bg: #2B593F;   --tag-green-fg: #FFFFFF;
+  --tag-blue-bg: #28456C;    --tag-blue-fg: #FFFFFF;
+  --tag-purple-bg: #492F64;  --tag-purple-fg: #FFFFFF;
+  --tag-pink-bg: #69314C;    --tag-pink-fg: #FFFFFF;
+  --tag-red-bg: #6E3630;     --tag-red-fg: #FFFFFF;
+
+  --block-default-bg: #252525;
+  --block-gray-bg: #2F2F2F;
+  --block-brown-bg: #4A3228;
+  --block-orange-bg: #5C3B23;
+  --block-yellow-bg: #564328;
+  --block-green-bg: #243D30;
+  --block-blue-bg: #143A4E;
+  --block-purple-bg: #3C2D49;
+  --block-pink-bg: #4E2C3C;
+  --block-red-bg: #522E2A;
+
+  --color-default: rgba(255, 255, 255, .81);
+  --color-gray: #979A9B;
+  --color-brown: #BA856F;
+  --color-orange: #FFA344;
+  --color-yellow: #FFDC49;
+  --color-green: #4DAB9A;
+  --color-blue: #529CCA;
+  --color-purple: #9A6DD7;
+  --color-pink: #E255A1;
+  --color-red: #FF7369;
+}
+
+/* «Как в системе»: no data-theme (or data-theme="system") on <html> follows the OS.
+   KEEP IDENTICAL to the dark block above (the contrast test compares them). */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    color-scheme: dark;
+    --bg: #191919;
+    --sidebar-bg: #202020;
+    --card-bg: #252525;
+    --menu-bg: #252525;
+    --callout-bg: #252525;
+    --code-bg: rgba(135, 131, 120, .15);
+    --input-bg: rgba(255, 255, 255, .055);
+    --overlay: rgba(0, 0, 0, .6);
+
+    --text: rgba(255, 255, 255, .81);
+    --text-solid: #D4D4D4;
+    --text-muted: rgba(255, 255, 255, .5);
+    --text-faint: rgba(255, 255, 255, .28);
+    --sidebar-text: rgba(255, 255, 255, .64);
+    --code-text: #FF7369;
+    --on-accent: #FFFFFF;
+
+    --divider: rgba(255, 255, 255, .094);
+    --border: rgba(255, 255, 255, .13);
+    --border-strong: rgba(255, 255, 255, .26);
+    --input-border: rgba(255, 255, 255, .075);
+
+    --hover: rgba(255, 255, 255, .055);
+    --row-hover: rgba(255, 255, 255, .03);
+    --active: rgba(255, 255, 255, .1);
+    --sidebar-selected: rgba(255, 255, 255, .07);
+    --selection: rgba(35, 131, 226, .35);
+    --focus: rgba(35, 131, 226, .7);
+    --row-selected: rgba(35, 131, 226, .15);
+
+    --accent-btn: #1F74D4;
+    --accent-btn-hover: #1A67BF;
+    --accent-btn-active: #155AA8;
+    --accent-text: #529CCA;
+    --accent-soft: rgba(35, 131, 226, .2);
+
+    --danger: #FF7369;
+    --danger-bg: rgba(255, 115, 105, .14);
+    --warning: #FFA344;
+    --success: #4DAB9A;
+    --today: #EB5757;
+
+    --shadow-menu: rgba(15, 15, 15, .1) 0 0 0 1px, rgba(15, 15, 15, .2) 0 3px 6px, rgba(15, 15, 15, .4) 0 9px 24px;
+    --shadow-card: rgba(255, 255, 255, .07) 0 0 0 1px, rgba(15, 15, 15, .2) 0 2px 4px;
+    --shadow-card-hover: rgba(255, 255, 255, .1) 0 0 0 1px, rgba(15, 15, 15, .3) 0 3px 8px;
+    --shadow-peek: rgba(255, 255, 255, .06) 0 0 0 1px, rgba(15, 15, 15, .2) 0 3px 6px, rgba(15, 15, 15, .4) 0 9px 24px;
+    --shadow-modal: rgba(15, 15, 15, .1) 0 0 0 1px, rgba(15, 15, 15, .2) 0 5px 10px, rgba(15, 15, 15, .4) 0 15px 40px;
+    --shadow-toast: rgba(255, 255, 255, .08) 0 0 0 1px, rgba(15, 15, 15, .3) 0 5px 10px, rgba(15, 15, 15, .5) 0 15px 40px;
+
+    --toast-bg: #373737;
+    --toast-text: #FFFFFF;
+    --toast-action: #8BC2F0;
+    --tooltip-bg: #0F0F0F;
+    --tooltip-text: #FFFFFF;
+    --timeline-weekend: rgba(255, 255, 255, .025);
+    --scrollbar-thumb: #474C50;
+    --skeleton: rgba(255, 255, 255, .07);
+    --skeleton-shine: rgba(255, 255, 255, .06);
+    --switch-off: rgba(202, 204, 206, .3);
+    --checkbox-border: rgba(255, 255, 255, .5);
+
+    --tag-default-bg: #373737;  --tag-default-fg: rgba(255, 255, 255, .81);
+    --tag-gray-bg: #5A5A5A;    --tag-gray-fg: #FFFFFF;
+    --tag-brown-bg: #603B2C;   --tag-brown-fg: #FFFFFF;
+    --tag-orange-bg: #854C1D;  --tag-orange-fg: #FFFFFF;
+    --tag-yellow-bg: #89632A;  --tag-yellow-fg: #FFFFFF;
+    --tag-green-bg: #2B593F;   --tag-green-fg: #FFFFFF;
+    --tag-blue-bg: #28456C;    --tag-blue-fg: #FFFFFF;
+    --tag-purple-bg: #492F64;  --tag-purple-fg: #FFFFFF;
+    --tag-pink-bg: #69314C;    --tag-pink-fg: #FFFFFF;
+    --tag-red-bg: #6E3630;     --tag-red-fg: #FFFFFF;
+
+    --block-default-bg: #252525;
+    --block-gray-bg: #2F2F2F;
+    --block-brown-bg: #4A3228;
+    --block-orange-bg: #5C3B23;
+    --block-yellow-bg: #564328;
+    --block-green-bg: #243D30;
+    --block-blue-bg: #143A4E;
+    --block-purple-bg: #3C2D49;
+    --block-pink-bg: #4E2C3C;
+    --block-red-bg: #522E2A;
+
+    --color-default: rgba(255, 255, 255, .81);
+    --color-gray: #979A9B;
+    --color-brown: #BA856F;
+    --color-orange: #FFA344;
+    --color-yellow: #FFDC49;
+    --color-green: #4DAB9A;
+    --color-blue: #529CCA;
+    --color-purple: #9A6DD7;
+    --color-pink: #E255A1;
+    --color-red: #FF7369;
+  }
+}
+
+/* Re-themed subtrees paint their own surface (zero specificity: component classes win). */
+:where(html) {
+  background-color: var(--bg);
+  color: var(--text);
+}
+:where([data-theme="dark"], [data-theme="light"], [data-era="reputation"], [data-era="midnights"]):where(:not(html)) {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+/* ── Era page-style defaults (re-resolved wherever the theme changes) ───────────────────── */
+:root,
+[data-theme] {
+  --era-accent-bg: var(--tag-default-bg);
+  --era-accent-fg: var(--tag-default-fg);
+  --era-accent-text: var(--color-default);
+}
+
+/* ── Era page-style presets (NOTION.md §5; ids = eras.js ERA_IDS; notion.js ERA_STYLES) ── */
+[data-era="debut"] {
+  --cover: var(--cover-debut);
+  --page-font: var(--font-default);
+  --era-accent-bg: var(--tag-green-bg);
+  --era-accent-fg: var(--tag-green-fg);
+  --era-accent-text: var(--color-green);
+}
+[data-era="fearless"] {
+  --cover: var(--cover-fearless);
+  --page-font: var(--font-serif);
+  --era-accent-bg: var(--tag-yellow-bg);
+  --era-accent-fg: var(--tag-yellow-fg);
+  --era-accent-text: var(--color-yellow);
+}
+[data-era="speaknow"] {
+  --cover: var(--cover-speaknow);
+  --page-font: var(--font-default);
+  --era-accent-bg: var(--tag-purple-bg);
+  --era-accent-fg: var(--tag-purple-fg);
+  --era-accent-text: var(--color-purple);
+}
+[data-era="red"] {
+  --cover: var(--cover-red);
+  --page-font: var(--font-default);
+  --era-accent-bg: var(--tag-red-bg);
+  --era-accent-fg: var(--tag-red-fg);
+  --era-accent-text: var(--color-red);
+}
+[data-era="1989"] {
+  --cover: var(--cover-1989);
+  --page-font: var(--font-default);
+  --era-accent-bg: var(--tag-blue-bg);
+  --era-accent-fg: var(--tag-blue-fg);
+  --era-accent-text: var(--color-blue);
+}
+/* dark era: also gets the dark tokens (see the dark block); UI sets data-theme="dark" too */
+[data-era="reputation"] {
+  --cover: var(--cover-reputation);
+  --page-font: var(--font-serif);
+  --era-accent-bg: var(--tag-gray-bg);
+  --era-accent-fg: var(--tag-gray-fg);
+  --era-accent-text: var(--color-gray);
+}
+[data-era="lover"] {
+  --cover: var(--cover-lover);
+  --page-font: var(--font-default);
+  --era-accent-bg: var(--tag-pink-bg);
+  --era-accent-fg: var(--tag-pink-fg);
+  --era-accent-text: var(--color-pink);
+}
+[data-era="folklore"] {
+  --cover: var(--cover-folklore);
+  --page-font: var(--font-serif);
+  --era-accent-bg: var(--tag-gray-bg);
+  --era-accent-fg: var(--tag-gray-fg);
+  --era-accent-text: var(--color-gray);
+}
+[data-era="evermore"] {
+  --cover: var(--cover-evermore);
+  --page-font: var(--font-serif);
+  --era-accent-bg: var(--tag-brown-bg);
+  --era-accent-fg: var(--tag-brown-fg);
+  --era-accent-text: var(--color-brown);
+}
+/* dark era: also gets the dark tokens (see the dark block); UI sets data-theme="dark" too */
+[data-era="midnights"] {
+  --cover: var(--cover-midnights);
+  --page-font: var(--font-default);
+  --era-accent-bg: var(--tag-purple-bg);
+  --era-accent-fg: var(--tag-purple-fg);
+  --era-accent-text: var(--color-purple);
+}
+[data-era="ttpd"] {
+  --cover: var(--cover-ttpd);
+  --page-font: var(--font-mono);
+  --era-accent-bg: var(--tag-default-bg);
+  --era-accent-fg: var(--tag-default-fg);
+  --era-accent-text: var(--color-default);
+}
+[data-era="showgirl"] {
+  --cover: var(--cover-showgirl);
+  --page-font: var(--font-default);
+  --era-accent-bg: var(--tag-orange-bg);
+  --era-accent-fg: var(--tag-orange-fg);
+  --era-accent-text: var(--color-orange);
+}
